@@ -1,4 +1,8 @@
+import json
+
+import httpx2
 from fastapi.testclient import TestClient
+from openai import APIError
 
 import main
 
@@ -82,10 +86,13 @@ def test_chat_stream_passes_context_to_llm(
     )
 
     assert response.status_code == 200
-    assert response.text == "第一段第二段"
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {"type": "answer", "content": "第一段"},
+        {"type": "answer", "content": "第二段"},
+    ]
     assert response.headers[
         "content-type"
-    ].startswith("text/plain")
+    ].startswith("application/x-ndjson")
 
     assert captured["history"] == []
     assert "星河成长账户" in captured["context"]
@@ -162,10 +169,29 @@ def test_chat_stream_follow_up_uses_history_context(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert response.text == "测试回答"
+    assert json.loads(response.text) == {"type": "answer", "content": "测试回答"}
     assert captured["history"][0]["role"] == "user"
     assert captured["context"] is not None
     assert "星河成长账户" in captured["context"]
+
+
+def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
+    def fake_stream_deepseek(message, history, context):
+        yield "你好"
+        raise APIError(
+            "test error",
+            request=httpx2.Request("POST", "https://example.com"),
+            body=None,
+        )
+
+    monkeypatch.setattr(main, "stream_deepseek", fake_stream_deepseek)
+    response = client.post("/chat/stream", json={"message": "你好"})
+
+    assert response.status_code == 200
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {"type": "answer", "content": "你好"},
+        {"type": "error", "message": "大模型服务暂时不可用"},
+    ]
 
 
 from llm import build_messages
@@ -233,4 +259,38 @@ def test_chat_stream_rejects_system_role_in_history():
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == [
         "body", "history", 0, "role"
+    ]
+
+
+def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
+    # 1. 模拟模型先返回一段回答，然后发生错误
+    def fake_stream_deepseek(message, history, context):
+        yield "你好"
+        raise APIError(
+            "test error",
+            request=httpx2.Request("POST", "https://example.com"),
+            body=None,
+        )
+
+    # 2. 临时替换 main.py 使用的模型函数
+    monkeypatch.setattr(
+        main,
+        "stream_deepseek",
+        fake_stream_deepseek,
+    )
+
+    # 3. 向流式接口发送测试请求
+    response = client.post(
+        "/chat/stream",
+        json={"message": "你好"},
+    )
+
+    # 4. 检查 HTTP 状态码
+    assert response.status_code == 200
+
+    # 5. 把响应按行拆开，每一行解析成 Python 字典
+    #    再检查回答消息和错误消息的内容及顺序
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {"type": "answer", "content": "你好"},
+        {"type": "error", "message": "大模型服务暂时不可用"},
     ]

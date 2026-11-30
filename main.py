@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Literal
 
@@ -118,20 +119,22 @@ def chat_stream(request: ChatRequest):
 
     def response_stream():
         try:
-            #生成流式响应，yield from stream_deepseek(message, history, context)就是把stream_deepseek函数的返回值逐个yield出来
-            yield from stream_deepseek(
-                message,
-                history,
-                context,
-            )
+            for content in stream_deepseek(message, history, context):
+                yield json.dumps(
+                    {"type": "answer", "content": content},
+                    ensure_ascii=False,
+                ) + "\n"
         except APIError as exc:
             print(f"stream error = {exc!r}", flush=True)
-            yield "\n[大模型服务暂时不可用]"
+            yield json.dumps(
+                {"type": "error", "message": "大模型服务暂时不可用"},
+                ensure_ascii=False,
+            ) + "\n"
 
     return StreamingResponse(
         # 它会把 Python 字符串编码成 UTF-8 字节；浏览器收到字节后才解码。所以你看到 Uint8Array(159)，下一步才得到刚才那段中文 chunk。
         response_stream(),
-        media_type="text/plain",
+        media_type="application/x-ndjson",
     )
 
 

@@ -141,6 +141,23 @@ chatForm.addEventListener("submit", async (event) => {
 
         // 初始化AI助手的回答内容为空字符串
         let assistantAnswer = "";
+        let buffer = "";
+        let hasError = false;
+
+        function handleLine(line) {
+            if (!line) return;
+            const event = JSON.parse(line);
+            if (event.type === "answer") {
+                assistantAnswer += event.content;
+                assistantMessageElement.textContent = "AI：" + assistantAnswer;
+            } else if (event.type === "error") {
+                hasError = true;
+                assistantMessageElement.textContent = "AI：" + assistantAnswer + "\n[" + event.message + "]";
+            } else {
+                throw new Error("未知的响应类型");
+            }
+            scrollToLatest();
+        }
 
         // 将AI助手的消息元素的文本内容设置为"AI："
         assistantMessageElement.textContent = "AI：";
@@ -161,17 +178,25 @@ chatForm.addEventListener("submit", async (event) => {
                 stream: true,
             });
 
-            // 将读取到的数据追加到AI助手的回答内容和消息元素中
-            assistantAnswer += chunk;
-            assistantMessageElement.textContent += chunk;
-            scrollToLatest();
+            // 缓存文字，只处理以换行符结尾的完整消息
+            buffer += chunk;
+            let newlineIndex = buffer.indexOf("\n");
+            while (newlineIndex !== -1) {
+                const line = buffer.slice(0, newlineIndex);
+                buffer = buffer.slice(newlineIndex + 1);
+                handleLine(line);
+                //main中自定义了\n
+                newlineIndex = buffer.indexOf("\n");
+            }
         }
 
-        // 读取完毕后，解码最后一块数据，并追加到AI助手的回答内容和消息元素中
-        const finalChunk = decoder.decode();
-        assistantAnswer += finalChunk;
-        assistantMessageElement.textContent += finalChunk;
-        scrollToLatest();
+        buffer += decoder.decode();
+        if (buffer) {
+            throw new Error("响应消息不完整");
+        }
+
+        // 出错时展示提示，但不保存这一轮对话
+        if (hasError) return;
 
         // 将用户消息和AI助手的回答添加到历史对话中
         conversationHistory.push(
