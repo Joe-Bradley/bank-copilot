@@ -142,6 +142,7 @@ chatForm.addEventListener("submit", async (event) => {
 
     let assistantAnswer = "";
     let reader;
+    let requestReference = "";
 
     // 发送消息到服务器，并处理响应
     try {
@@ -161,6 +162,8 @@ chatForm.addEventListener("submit", async (event) => {
             }),
         });
         controller.signal.throwIfAborted();
+        const requestId = response.headers.get("X-Request-ID");
+        if (requestId) requestReference = "\n请求编号：" + requestId;
 
         // 如果响应状态码不是200，则抛出错误
         if (response.status === 401) {
@@ -196,7 +199,7 @@ chatForm.addEventListener("submit", async (event) => {
                 }
             } else if (event.type === "error") {
                 hasError = true;
-                assistantMessageElement.textContent = "AI：" + assistantAnswer + "\n[" + event.message + "]";
+                assistantMessageElement.textContent = "AI：" + assistantAnswer + "\n[" + event.message + "]" + requestReference;
             } else if (event.type === "done") {
                 isComplete = true;
             } else {
@@ -278,9 +281,9 @@ chatForm.addEventListener("submit", async (event) => {
                 ? "AI：" + assistantAnswer + "\n[已停止生成]"
                 : "AI：已停止生成";
         } else {
-            assistantMessageElement.textContent = assistantAnswer
+            assistantMessageElement.textContent = (assistantAnswer
                 ? "AI：" + assistantAnswer + "\n[回复中断，请稍后重试]"
-                : "AI：请求失败，请稍后重试";
+                : "AI：请求失败，请稍后重试") + requestReference;
             console.error(error);
         }
         scrollToLatest();

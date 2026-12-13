@@ -11,6 +11,8 @@ const previousHistory = [
 ];
 const question = "查一下 T-1024";
 const answer = "工单 T-1024 正在处理中。";
+const requestId = "a1b2c3";
+const requestReference = "\n请求编号：" + requestId;
 
 async function submitChat(terminalEvent, { withProgress = false, stopAt = null, token = "" } = {}) {
     const storage = new Map([[historyKey, JSON.stringify(previousHistory)]]);
@@ -75,6 +77,7 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null, 
             if (stopAt === "headers") return stopRequest(signal);
             return {
                 ok: true,
+                headers: new Map([["X-Request-ID", requestId]]),
                 body: {
                     getReader: () => ({
                         async read() {
@@ -122,11 +125,11 @@ async function runTests() {
     assert.deepEqual(authenticated.history, previousHistory);
 
     const failed = await submitChat({ type: "error", message: "回复达到长度上限" });
-    assert.equal(failed.bubble, "AI：" + answer + "\n[回复达到长度上限]");
+    assert.equal(failed.bubble, "AI：" + answer + "\n[回复达到长度上限]" + requestReference);
     assert.deepEqual(failed.history, previousHistory);
 
     const interrupted = await submitChat();
-    assert.equal(interrupted.bubble, "AI：" + answer + "\n[回复中断，请稍后重试]");
+    assert.equal(interrupted.bubble, "AI：" + answer + "\n[回复中断，请稍后重试]" + requestReference);
     assert.deepEqual(interrupted.history, previousHistory);
 
     const progressing = await submitChat({ type: "done" }, { withProgress: true });

@@ -1,6 +1,8 @@
 import json
+from sqlite3 import OperationalError
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import UUID
 
 import httpx2
 import pytest
@@ -13,6 +15,63 @@ import main
 import ticket_tools
 
 client = TestClient(main.app)
+
+
+def test_request_ids_are_generated_per_request(caplog):
+    caplog.set_level("INFO", logger=main.logger.name)
+    response = client.get("/health", headers={"X-Request-ID": "client-supplied"})
+    invalid = client.post("/chat", json={})
+
+    assert response.status_code == 200
+    assert invalid.status_code == 422
+    first = response.headers["X-Request-ID"]
+    second = invalid.headers["X-Request-ID"]
+    assert UUID(first).version == UUID(second).version == 4
+    assert first != second
+    assert f"request_id={first} method=GET route=/health" in caplog.messages
+    assert f"request_id={second} method=POST route=/chat" in caplog.messages
+
+
+def test_chat_failure_logs_request_id_without_provider_error_text(monkeypatch, caplog):
+    api_error = APIError(
+        "private provider response", request=httpx2.Request("POST", "https://example.com"), body=None,
+    )
+    monkeypatch.setattr(main, "ask_deepseek", Mock(side_effect=api_error))
+    response = client.post("/chat", json={"message": "你好"})
+
+    assert response.status_code == 502
+    request_id = response.headers["X-Request-ID"]
+    assert f"request_id={request_id} chat_failed error=APIError" in caplog.messages
+    assert "private provider response" not in caplog.text
+
+
+def test_stream_tool_failure_uses_same_request_id(monkeypatch, caplog, ticket_headers):
+    schema, _ = llm.TICKET_TOOL_HANDLERS["lookup_ticket"]
+    monkeypatch.setitem(llm.TICKET_TOOL_HANDLERS, "lookup_ticket", (
+        schema, Mock(side_effect=OperationalError("private database details")),
+    ))
+    tool_request = ChatCompletionMessage.model_validate({
+        "role": "assistant",
+        "tool_calls": [{
+            "id": "lookup",
+            "type": "function",
+            "function": {"name": "lookup_ticket", "arguments": '{"ticket_id":"T-1025"}'},
+        }],
+    })
+    monkeypatch.setattr(llm.client.chat.completions, "create", Mock(side_effect=[
+        SimpleNamespace(choices=[SimpleNamespace(message=tool_request, finish_reason="tool_calls")]),
+        [SimpleNamespace(choices=[SimpleNamespace(
+            delta=SimpleNamespace(content="暂时无法查询"), finish_reason="stop",
+        )])],
+    ]))
+
+    response = client.post(
+        "/chat/stream", json={"message": "查工单"}, headers=ticket_headers["u_42"],
+    )
+    assert response.status_code == 200
+    request_id = response.headers["X-Request-ID"]
+    assert f"request_id={request_id} ticket_query_failed tool=lookup_ticket error=OperationalError" in caplog.messages
+    assert "private database details" not in caplog.text
 
 
 def test_chat_stream_reads_audit_created_by_close_api(tmp_path, monkeypatch, ticket_headers):
@@ -381,7 +440,7 @@ def test_chat_stream_rejects_system_role_in_history():
     ]
 
 
-def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
+def test_chat_stream_reports_error_after_partial_answer(monkeypatch, caplog):
     # 1. 模拟模型先返回一段回答，然后发生错误
     def fake_stream_deepseek(message, history, context, *, include_progress, operator):
         yield "你好"
@@ -406,6 +465,8 @@ def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
 
     # 4. 检查 HTTP 状态码
     assert response.status_code == 200
+    request_id = response.headers["X-Request-ID"]
+    assert f"request_id={request_id} chat_stream_failed error=APIError" in caplog.messages
 
     # 5. 把响应按行拆开，每一行解析成 Python 字典
     #    再检查回答消息和错误消息的内容及顺序

@@ -1,5 +1,4 @@
 import json
-import logging
 import os
 import re
 from enum import Enum
@@ -10,6 +9,7 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 
+from request_trace import logger, request_id
 from ticket_auth import TicketOperator
 from ticket_tools import (
     TicketCloseError,
@@ -37,7 +37,6 @@ TICKET_TOOL_HANDLERS = {
     ticket_tool["function"]["name"]: (ticket_tool, lookup_ticket),
     ticket_close_audit_tool["function"]["name"]: (ticket_close_audit_tool, list_ticket_close_audit),
 }
-logger = logging.getLogger(__name__)
 
 
 #输出的是messages列表，包含系统消息、历史消息和用户当前输入的消息，数据结构是一个字典列表，每个字典有role和content两个键，role表示消息的角色，可以是"system"、"user"或"assistant"，content表示消息的内容，是一个字符串。
@@ -116,7 +115,7 @@ def _run_ticket_tool(name: str, raw_arguments: str, operator: TicketOperator | N
     except TicketCloseError as exc:
         return {"error": str(exc)}
     except OperationalError:
-        logger.warning("SQLite query failed for ticket tool %s", name, exc_info=True)
+        logger.warning("request_id=%s ticket_query_failed tool=%s error=OperationalError", request_id.get(), name)
         return {"error": "工单数据暂时无法查询，请稍后重试"}
 
 

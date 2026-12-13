@@ -9,6 +9,7 @@ from openai import APIError
 from pydantic import BaseModel, Field
 
 from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
+from request_trace import logger, request_id, trace_request
 from retrieval import retrieve_product_context
 from ticket_auth import OptionalTicketOperator, RequiredTicketOperator
 from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
@@ -18,6 +19,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 #创建一个 FastAPI 应用，并把它保存到变量 app 中
 app = FastAPI()
+app.middleware("http")(trace_request)
 
 class TicketCloseRequest(BaseModel):
     ticket_id: str = Field(pattern=r"^T-[0-9]{4}$")
@@ -132,11 +134,13 @@ def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Respo
 
     #如果调用ask_deepseek函数时发生APIError异常，抛出HTTPException异常，状态码为502，提示"大模型服务暂时不可用"
     except APIError as exc:
+        logger.warning("request_id=%s chat_failed error=%s", request_id.get(), type(exc).__name__)
         raise HTTPException(
             status_code=502,
             detail="大模型服务暂时不可用",
         ) from exc
     except IncompleteResponseError as exc:
+        logger.warning("request_id=%s chat_failed error=%s", request_id.get(), type(exc).__name__)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     #返回ChatResponse对象，answer属性为"{request.user_name}，{answer}"，即在answer前加上用户的名字
@@ -168,15 +172,11 @@ def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress
                 else:
                     event = {"type": "answer", "content": content}
                 yield json.dumps(event, ensure_ascii=False) + "\n"
-        except APIError as exc:
-            print(f"stream error = {exc!r}", flush=True)
+        except (APIError, IncompleteResponseError) as exc:
+            logger.warning("request_id=%s chat_stream_failed error=%s", request_id.get(), type(exc).__name__)
+            error_message = str(exc) if isinstance(exc, IncompleteResponseError) else "大模型服务暂时不可用"
             yield json.dumps(
-                {"type": "error", "message": "大模型服务暂时不可用"},
-                ensure_ascii=False,
-            ) + "\n"
-        except IncompleteResponseError as exc:
-            yield json.dumps(
-                {"type": "error", "message": str(exc)},
+                {"type": "error", "message": error_message},
                 ensure_ascii=False,
             ) + "\n"
         else:

@@ -189,7 +189,7 @@ def test_ticket_tool_failures_keep_successful_results(tmp_path, monkeypatch, cap
     assert llm.ask_deepseek("T-1025 状态是什么？什么时候关闭的？", operator=OPERATOR) == (
         "T-1025 已完成，关单记录暂时无法查询。"
     )
-    assert "SQLite query failed for ticket tool list_ticket_close_audit" in caplog.text
+    assert "ticket_query_failed tool=list_ticket_close_audit error=OperationalError" in caplog.text
 
 
 @pytest.mark.parametrize("finish_reason", ["length", None])
