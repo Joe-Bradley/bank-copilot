@@ -5,6 +5,8 @@ from pathlib import Path
 from secrets import token_urlsafe
 from time import time
 
+from ticket_auth import TicketOperator
+
 TICKET_DB_PATH = Path(__file__).with_name("tickets.sqlite3")
 CONFIRMATION_TTL_SECONDS = 300
 
@@ -35,7 +37,8 @@ def ticket_transaction():
                 confirmation_id TEXT PRIMARY KEY,
                 ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id),
                 expires_at REAL NOT NULL,
-                result_status TEXT
+                result_status TEXT,
+                operator_id TEXT
             )
         """)
         db.execute("""
@@ -45,9 +48,14 @@ def ticket_transaction():
                 ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id),
                 previous_status TEXT NOT NULL,
                 new_status TEXT NOT NULL,
-                closed_at TEXT NOT NULL
+                closed_at TEXT NOT NULL,
+                operator_id TEXT
             )
         """)
+        for table in ("ticket_close_confirmations", "ticket_close_audit"):
+            columns = db.execute(f"PRAGMA table_info({table})")
+            if all(column[1] != "operator_id" for column in columns):
+                db.execute(f"ALTER TABLE {table} ADD COLUMN operator_id TEXT")
         db.executemany(
             "INSERT OR IGNORE INTO tickets (ticket_id, status) VALUES (?, ?)",
             [(ticket_id, ticket["status"]) for ticket_id, ticket in INITIAL_TICKETS.items()],
@@ -55,7 +63,13 @@ def ticket_transaction():
         yield db
 
 
-def lookup_ticket(ticket_id: str) -> dict[str, str]:
+def require_ticket_read(ticket_id: str, operator: TicketOperator) -> None:
+    if not operator.can_read(ticket_id):
+        raise TicketCloseError(403, "没有权限查看该工单")
+
+
+def lookup_ticket(ticket_id: str, operator: TicketOperator) -> dict[str, str]:
+    require_ticket_read(ticket_id, operator)
     with ticket_transaction() as db:
         row = db.execute(
             "SELECT status FROM tickets WHERE ticket_id = ?", (ticket_id,)
@@ -65,14 +79,15 @@ def lookup_ticket(ticket_id: str) -> dict[str, str]:
     return {"status": row[0]}
 
 
-def list_ticket_close_audit(ticket_id: str) -> list[dict[str, str]]:
+def list_ticket_close_audit(ticket_id: str, operator: TicketOperator) -> list[dict[str, str | None]]:
+    require_ticket_read(ticket_id, operator)
     with ticket_transaction() as db:
         if db.execute("SELECT 1 FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone() is None:
             raise TicketCloseError(404, "未找到该工单")
         db.row_factory = sqlite3.Row
         rows = db.execute(
             """
-            SELECT ticket_id, previous_status, new_status, closed_at
+            SELECT ticket_id, previous_status, new_status, closed_at, operator_id
             FROM ticket_close_audit WHERE ticket_id = ? ORDER BY rowid DESC
             """,
             (ticket_id,),
@@ -80,7 +95,9 @@ def list_ticket_close_audit(ticket_id: str) -> list[dict[str, str]]:
     return [dict(row) for row in rows]
 
 
-def prepare_ticket_close(ticket_id: str) -> dict[str, str]:
+def prepare_ticket_close(ticket_id: str, operator: TicketOperator) -> dict[str, str]:
+    if ticket_id not in operator.close:
+        raise TicketCloseError(403, "没有权限关闭该工单")
     with ticket_transaction() as db:
         row = db.execute(
             "SELECT status FROM tickets WHERE ticket_id = ?", (ticket_id,)
@@ -93,27 +110,29 @@ def prepare_ticket_close(ticket_id: str) -> dict[str, str]:
         confirmation_id = token_urlsafe(24)
         db.execute(
             """
-            INSERT INTO ticket_close_confirmations (confirmation_id, ticket_id, expires_at)
-            VALUES (?, ?, ?)
+            INSERT INTO ticket_close_confirmations (confirmation_id, ticket_id, expires_at, operator_id)
+            VALUES (?, ?, ?, ?)
             """,
-            (confirmation_id, ticket_id, time() + CONFIRMATION_TTL_SECONDS),
+            (confirmation_id, ticket_id, time() + CONFIRMATION_TTL_SECONDS, operator.employee_id),
         )
     return {"confirmation_id": confirmation_id, "ticket_id": ticket_id}
 
 
-def close_ticket(confirmation_id: str) -> dict[str, str]:
+def close_ticket(confirmation_id: str, operator: TicketOperator) -> dict[str, str]:
     with ticket_transaction() as db:
         row = db.execute(
             """
-            SELECT ticket_id, expires_at, result_status
+            SELECT ticket_id, expires_at, result_status, operator_id
             FROM ticket_close_confirmations WHERE confirmation_id = ?
             """,
             (confirmation_id,),
         ).fetchone()
-        if row is None:
+        if row is None or row[3] is None:
             raise TicketCloseError(409, "确认已失效，请重新预览")
 
-        ticket_id, expires_at, result_status = row
+        ticket_id, expires_at, result_status, preview_operator_id = row
+        if preview_operator_id != operator.employee_id or ticket_id not in operator.close:
+            raise TicketCloseError(403, "没有权限使用该关单凭证")
         if result_status is not None:
             return {"ticket_id": ticket_id, "status": result_status}
         confirmed_at = time()
@@ -134,11 +153,11 @@ def close_ticket(confirmation_id: str) -> dict[str, str]:
         db.execute(
             """
             INSERT INTO ticket_close_audit
-                (confirmation_id, ticket_id, previous_status, new_status, closed_at)
-            VALUES (?, ?, ?, ?, ?)
+                (confirmation_id, ticket_id, previous_status, new_status, closed_at, operator_id)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (confirmation_id, ticket_id, previous_status, new_status,
-             datetime.fromtimestamp(confirmed_at, tz=UTC).isoformat()),
+             datetime.fromtimestamp(confirmed_at, tz=UTC).isoformat(), operator.employee_id),
         )
     return {"ticket_id": ticket_id, "status": new_status}
 
@@ -164,16 +183,7 @@ ticket_close_audit_tool = {
     "type": "function",
     "function": {
         "name": "list_ticket_close_audit",
-        "description": "查询指定工单的关单记录，包括状态变化和 UTC 关闭时间。记录为空时无法得知历史关闭时间。",
+        "description": "查询工单的状态变化、UTC 关闭时间和操作者员工 ID。空记录没有关闭时间，空员工 ID 表示旧记录未登记操作者。",
         "parameters": TICKET_TOOL_PARAMETERS,
     },
 }
-
-if __name__ == "__main__":
-    # 测试票据查找功能
-    test_ticket_id = "T-1024"
-    ticket_info = lookup_ticket(test_ticket_id)
-    if "status" in ticket_info:
-        print(f"票据 {test_ticket_id} 的状态是: {ticket_info['status']}")
-    else:
-        print(f"票据 {test_ticket_id} 不存在。")

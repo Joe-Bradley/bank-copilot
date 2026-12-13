@@ -12,7 +12,7 @@ const previousHistory = [
 const question = "查一下 T-1024";
 const answer = "工单 T-1024 正在处理中。";
 
-async function submitChat(terminalEvent, { withProgress = false, stopAt = null } = {}) {
+async function submitChat(terminalEvent, { withProgress = false, stopAt = null, token = "" } = {}) {
     const storage = new Map([[historyKey, JSON.stringify(previousHistory)]]);
     const messages = [];
     const seenBubbles = [];
@@ -31,7 +31,11 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null }
         },
         "#message-input": input,
         "#stop-chat": stopButton,
-        "#chat-messages": { appendChild: (element) => messages.push(element) },
+        "#chat-messages": {
+            appendChild: (element) => messages.push(element),
+            replaceChildren() { messages.length = 0; },
+        },
+        "#ticket-access-token": { value: token, addEventListener() {} },
         "#clear-history": { addEventListener() {} },
     };
     const events = [{ type: "answer", content: answer }];
@@ -62,8 +66,10 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null }
             getItem: (key) => storage.get(key),
             setItem: (key, value) => storage.set(key, value),
         },
-        fetch: async (url, { signal }) => {
+        fetch: async (url, { signal, headers, body }) => {
             assert.equal(url, "/chat/stream?progress=true");
+            assert.equal(headers.Authorization, token ? "Bearer " + token : undefined);
+            assert.deepEqual(JSON.parse(body).history, token ? [] : previousHistory);
             assert.equal(button.hidden, true);
             assert.equal(stopButton.hidden, false);
             if (stopAt === "headers") return stopRequest(signal);
@@ -111,6 +117,10 @@ async function runTests() {
         { role: "assistant", content: answer },
     ]);
 
+    const authenticated = await submitChat({ type: "done" }, { token: "test-token" });
+    assert.equal(authenticated.bubble, "AI：" + answer);
+    assert.deepEqual(authenticated.history, previousHistory);
+
     const failed = await submitChat({ type: "error", message: "回复达到长度上限" });
     assert.equal(failed.bubble, "AI：" + answer + "\n[回复达到长度上限]");
     assert.deepEqual(failed.history, previousHistory);
@@ -132,7 +142,7 @@ async function runTests() {
     assert.equal(stoppedAfterPartial.bubble, "AI：" + answer + "\n[已停止生成]");
     assert.deepEqual(stoppedAfterPartial.history, previousHistory);
 
-    console.log("6 chat stream scenarios passed");
+    console.log("7 chat stream scenarios passed");
 }
 
 runTests().catch((error) => {

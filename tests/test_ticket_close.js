@@ -8,7 +8,9 @@ const storage = new Map();
 const confirmation = { confirmation_id: "original", ticket_id: "T-1025" };
 const submittedIds = [];
 const closedAt = "2026-12-13T06:00:00+00:00";
-const auditRecords = [{ previous_status: "已完成", new_status: "已关闭", closed_at: closedAt }];
+const auditRecords = [{
+    previous_status: "已完成", new_status: "已关闭", closed_at: closedAt, operator_id: "u_42",
+}];
 
 function loadPage({ expired = false, getAudit = async () => auditRecords } = {}) {
     const element = () => ({
@@ -28,6 +30,7 @@ function loadPage({ expired = false, getAudit = async () => auditRecords } = {})
     form.querySelector = () => ({});
     form.closest = () => details;
     const elements = {
+        "#ticket-access-token": { ...element(), value: "test-token" },
         "#ticket-close-form": form,
         "#ticket-close-id": input,
         "#ticket-close-confirm": confirm,
@@ -45,6 +48,7 @@ function loadPage({ expired = false, getAudit = async () => auditRecords } = {})
             removeItem: (key) => storage.delete(key),
         },
         async fetch(url, options) {
+            assert.equal(options.headers.Authorization, "Bearer test-token");
             if (url === "/tickets/close/preview") {
                 return { ok: true, json: async () => confirmation };
             }
@@ -95,6 +99,7 @@ async function testRetryAfterRefresh() {
     assert.equal(refreshedPage.auditStatus.textContent, "T-1025 的关单记录");
     assert.equal(refreshedPage.auditList.children[0].children[0], "已完成 → 已关闭 · ");
     assert.equal(refreshedPage.auditList.children[0].children[1].dateTime, closedAt);
+    assert.equal(refreshedPage.auditList.children[0].children[2], " · 操作者 u_42");
     console.log("Ticket confirmation retry after refresh passed");
 }
 

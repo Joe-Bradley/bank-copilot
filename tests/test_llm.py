@@ -7,6 +7,10 @@ from openai.types.chat import ChatCompletionMessage
 
 import llm
 import ticket_tools
+from ticket_auth import TicketOperator
+
+
+OPERATOR = TicketOperator(employee_id="u_42", read={"T-1024", "T-9999"}, close={"T-1025"})
 
 
 def test_ask_deepseek_uses_non_streaming_request(monkeypatch):
@@ -46,8 +50,8 @@ def test_ask_deepseek_uses_non_streaming_request(monkeypatch):
 def test_chat_sends_ticket_results_back_to_model(tmp_path, monkeypatch, stream, include_progress):
     monkeypatch.setattr(ticket_tools, "TICKET_DB_PATH", tmp_path / "tickets.sqlite3")
     monkeypatch.setattr(ticket_tools, "time", lambda: 1000)
-    confirmation = ticket_tools.prepare_ticket_close("T-1025")
-    ticket_tools.close_ticket(confirmation["confirmation_id"])
+    confirmation = ticket_tools.prepare_ticket_close("T-1025", OPERATOR)
+    ticket_tools.close_ticket(confirmation["confirmation_id"], OPERATOR)
 
     tool_calls = [
         {
@@ -100,7 +104,7 @@ def test_chat_sends_ticket_results_back_to_model(tmp_path, monkeypatch, stream, 
 
     question = "查一下 T-1024 的状态和 T-1025 的关单记录"
     if stream:
-        reply_stream = llm.stream_deepseek(question, include_progress=include_progress)
+        reply_stream = llm.stream_deepseek(question, include_progress=include_progress, operator=OPERATOR)
         if include_progress:
             assert next(reply_stream) is llm.ChatProgress.QUERYING_TICKETS
             assert len(requests) == 1
@@ -108,7 +112,7 @@ def test_chat_sends_ticket_results_back_to_model(tmp_path, monkeypatch, stream, 
             "T-1024 正在处理中，", "T-1025 有关单记录。"
         ]
     else:
-        assert llm.ask_deepseek(question) == "T-1024 正在处理中，T-1025 有关单记录。"
+        assert llm.ask_deepseek(question, operator=OPERATOR) == "T-1024 正在处理中，T-1025 有关单记录。"
     first, second = requests
     assert first["stream"] is False
     assert second["stream"] is stream
@@ -130,6 +134,7 @@ def test_chat_sends_ticket_results_back_to_model(tmp_path, monkeypatch, stream, 
             "previous_status": "已完成",
             "new_status": "已关闭",
             "closed_at": "1970-01-01T00:16:40+00:00",
+            "operator_id": "u_42",
         }],
         [],
         {"error": "未找到该工单"},
@@ -140,7 +145,7 @@ def test_chat_sends_ticket_results_back_to_model(tmp_path, monkeypatch, stream, 
 def test_ticket_tool_failures_keep_successful_results(tmp_path, monkeypatch, caplog):
     monkeypatch.setattr(ticket_tools, "TICKET_DB_PATH", tmp_path / "tickets.sqlite3")
 
-    def fail_audit(ticket_id):
+    def fail_audit(ticket_id, operator):
         raise OperationalError("simulated SQLite failure")
 
     monkeypatch.setitem(llm.TICKET_TOOL_HANDLERS, "list_ticket_close_audit", (
@@ -181,7 +186,7 @@ def test_ticket_tool_failures_keep_successful_results(tmp_path, monkeypatch, cap
         )])
 
     monkeypatch.setattr(llm.client.chat.completions, "create", fake_create)
-    assert llm.ask_deepseek("T-1025 状态是什么？什么时候关闭的？") == (
+    assert llm.ask_deepseek("T-1025 状态是什么？什么时候关闭的？", operator=OPERATOR) == (
         "T-1025 已完成，关单记录暂时无法查询。"
     )
     assert "SQLite query failed for ticket tool list_ticket_close_audit" in caplog.text
@@ -191,7 +196,7 @@ def test_ticket_tool_failures_keep_successful_results(tmp_path, monkeypatch, cap
 def test_stream_deepseek_rejects_incomplete_stream(monkeypatch, finish_reason):
     tool_request = SimpleNamespace(message=SimpleNamespace(tool_calls=[object()]))
     monkeypatch.setattr(llm, "_request_ticket_reply", lambda messages: tool_request)
-    monkeypatch.setattr(llm, "_append_tool_results", lambda messages, reply: None)
+    monkeypatch.setattr(llm, "_append_tool_results", lambda messages, reply, operator: None)
     chunks = [
         SimpleNamespace(choices=[SimpleNamespace(
             delta=SimpleNamespace(content=content),

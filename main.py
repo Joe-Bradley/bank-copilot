@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Path as PathParam
+from fastapi import FastAPI, HTTPException, Path as PathParam, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openai import APIError
@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
 from retrieval import retrieve_product_context
+from ticket_auth import OptionalTicketOperator, RequiredTicketOperator
 from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
 
 #在找到 main.py 所在的文件夹，并把它保存为 BASE_DIR
@@ -27,25 +28,29 @@ class TicketCloseConfirmation(BaseModel):
 
 
 @app.post("/tickets/close/preview")
-def preview_ticket_close(request: TicketCloseRequest):
+def preview_ticket_close(request: TicketCloseRequest, operator: RequiredTicketOperator):
     try:
-        return prepare_ticket_close(request.ticket_id)
+        return prepare_ticket_close(request.ticket_id, operator)
     except TicketCloseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.post("/tickets/close/confirm")
-def confirm_ticket_close(request: TicketCloseConfirmation):
+def confirm_ticket_close(request: TicketCloseConfirmation, operator: RequiredTicketOperator):
     try:
-        return close_ticket(request.confirmation_id)
+        return close_ticket(request.confirmation_id, operator)
     except TicketCloseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @app.get("/tickets/{ticket_id}/close-audit")
-def get_ticket_close_audit(ticket_id: str = PathParam(pattern=r"^T-[0-9]{4}$")):
+def get_ticket_close_audit(
+    operator: RequiredTicketOperator, response: Response,
+    ticket_id: str = PathParam(pattern=r"^T-[0-9]{4}$"),
+):
     try:
-        return list_ticket_close_audit(ticket_id)
+        response.headers["Cache-Control"] = "no-store"
+        return list_ticket_close_audit(ticket_id, operator)
     except TicketCloseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -90,7 +95,7 @@ class ChatRequest(BaseModel):
 #定义一个POST请求的路由/chat，返回类型为ChatResponse
 #传入message、user_name和history三个参数，返回answer
 @app.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest):
+def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Response):
 
     #取出请求中的message，并去掉首尾空格
     message = request.message.strip()
@@ -122,6 +127,7 @@ def chat(request: ChatRequest):
             message,
             history,
             context,
+            operator=operator,
         )
 
     #如果调用ask_deepseek函数时发生APIError异常，抛出HTTPException异常，状态码为502，提示"大模型服务暂时不可用"
@@ -134,12 +140,13 @@ def chat(request: ChatRequest):
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     #返回ChatResponse对象，answer属性为"{request.user_name}，{answer}"，即在answer前加上用户的名字
+    response.headers["Cache-Control"] = "no-store"
     return ChatResponse(answer=f"{request.user_name}，{answer}")
 
 
 
 @app.post("/chat/stream")
-def chat_stream(request: ChatRequest, progress: bool = False):
+def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress: bool = False):
     message = request.message.strip()
 
     if not message:
@@ -153,7 +160,9 @@ def chat_stream(request: ChatRequest, progress: bool = False):
 
     def response_stream():
         try:
-            for content in stream_deepseek(message, history, context, include_progress=progress):
+            for content in stream_deepseek(
+                message, history, context, include_progress=progress, operator=operator,
+            ):
                 if isinstance(content, ChatProgress):
                     event = {"type": "progress", "stage": content.value}
                 else:
@@ -177,6 +186,7 @@ def chat_stream(request: ChatRequest, progress: bool = False):
         # 它会把 Python 字符串编码成 UTF-8 字节；浏览器收到字节后才解码。所以你看到 Uint8Array(159)，下一步才得到刚才那段中文 chunk。
         response_stream(),
         media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-store"},
     )
 
 

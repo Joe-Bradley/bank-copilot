@@ -10,6 +10,7 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
 
+from ticket_auth import TicketOperator
 from ticket_tools import (
     TicketCloseError,
     list_ticket_close_audit,
@@ -50,6 +51,8 @@ def build_messages(
         "回答时先给结论，再用一个生活化例子解释，"
         "控制在100字以内。"
         "\n工单当前状态和关单时间以工具结果为准。"
+        "工单操作者也以本轮工具结果为准。未登记操作者时如实说明。"
+        "身份验证或权限检查失败时，说明原因，不要用聊天历史补填工单信息。"
         "没有关单记录时，说明查不到关闭时间，不要猜测。"
         "部分查询失败时，先给出已查到的信息，再说明哪项查询失败。"
         "关单须由用户在工单管理中确认。"
@@ -88,10 +91,12 @@ def build_messages(
     return messages
 
 
-def _run_ticket_tool(name: str, raw_arguments: str) -> dict | list:
+def _run_ticket_tool(name: str, raw_arguments: str, operator: TicketOperator | None) -> dict | list:
     tool = TICKET_TOOL_HANDLERS.get(name)
     if tool is None:
         return {"error": "该工单工具不可用"}
+    if operator is None:
+        return {"error": "请先在工单管理中填写有效的工单访问令牌"}
     _, handler = tool
 
     try:
@@ -107,7 +112,7 @@ def _run_ticket_tool(name: str, raw_arguments: str) -> dict | list:
         return {"error": "请输入类似 T-1024 的工单编号"}
 
     try:
-        return handler(ticket_id)
+        return handler(ticket_id, operator)
     except TicketCloseError as exc:
         return {"error": str(exc)}
     except OperationalError:
@@ -129,10 +134,12 @@ def _request_ticket_reply(messages: list[dict]) -> Choice:
     return choice
 
 
-def _append_tool_results(messages: list[dict], reply: ChatCompletionMessage) -> None:
+def _append_tool_results(
+    messages: list[dict], reply: ChatCompletionMessage, operator: TicketOperator | None,
+) -> None:
     messages.append(reply.model_dump(exclude_none=True))
     for tool_call in reply.tool_calls or ():
-        result = _run_ticket_tool(tool_call.function.name, tool_call.function.arguments)
+        result = _run_ticket_tool(tool_call.function.name, tool_call.function.arguments, operator)
         messages.append({
             "role": "tool",
             "tool_call_id": tool_call.id,
@@ -144,11 +151,13 @@ def ask_deepseek(
     message: str,
     history: list[dict[str, str]] | None = None,
     context: str | None = None,
+    *,
+    operator: TicketOperator | None = None,
 ) -> str:
     messages = build_messages(message, history, context)
     choice = _request_ticket_reply(messages)
     if choice.message.tool_calls:
-        _append_tool_results(messages, choice.message)
+        _append_tool_results(messages, choice.message, operator)
         response = client.chat.completions.create(
             model="deepseek-flash",
             messages=messages,
@@ -185,6 +194,7 @@ def stream_deepseek(
     context: str | None = None,
     *,
     include_progress: bool = False,
+    operator: TicketOperator | None = None,
 ):
 
     messages = build_messages(message, history, context)
@@ -200,7 +210,7 @@ def stream_deepseek(
 
     if include_progress:
         yield ChatProgress.QUERYING_TICKETS
-    _append_tool_results(messages, choice.message)
+    _append_tool_results(messages, choice.message, operator)
 
     response = client.chat.completions.create(
         model="deepseek-flash",

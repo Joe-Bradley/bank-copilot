@@ -6,6 +6,7 @@ const auditButton = document.querySelector("#ticket-close-audit-button");
 const auditStatus = document.querySelector("#ticket-close-audit-status");
 const auditList = document.querySelector("#ticket-close-audit-list");
 const previewClose = closeForm.querySelector('button[type="submit"]');
+const ticketAccessToken = document.querySelector("#ticket-access-token");
 let pendingClose = null;
 let auditRequestId = 0;
 const pendingCloseKey = "bankCopilotPendingClose";
@@ -42,7 +43,11 @@ try {
 }
 
 async function requestTicketJson(url, options) {
-    const response = await fetch(url, options);
+    const token = ticketAccessToken.value.trim();
+    const response = await fetch(url, {
+        ...options,
+        headers: { ...options.headers, ...(token && { Authorization: "Bearer " + token }) },
+    });
     const result = await response.json();
     if (!response.ok) {
         const error = new Error(typeof result.detail === "string" ? result.detail : "请求失败，请重试");
@@ -81,18 +86,29 @@ async function loadCloseAudit(ticketId) {
                 year: "numeric", month: "2-digit", day: "2-digit",
                 hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short",
             });
-            entry.append(`${record.previous_status} → ${record.new_status} · `, closedAt);
+            entry.append(
+                `${record.previous_status} → ${record.new_status} · `,
+                closedAt,
+                ` · 操作者 ${record.operator_id ?? "未登记"}`,
+            );
             return entry;
         });
         auditList.replaceChildren(...entries);
         auditStatus.textContent = entries.length ? `${ticketId} 的关单记录` : `${ticketId} 暂无关单记录`;
     } catch (error) {
         if (requestId !== auditRequestId) return;
-        auditStatus.textContent = error.status === 404 ? error.message : "关单记录加载失败，请重试。";
+        auditStatus.textContent = error.status ? error.message : "关单记录加载失败，请重试。";
     }
 }
 
 auditButton.addEventListener("click", () => loadCloseAudit(ticketInput.value.trim().toUpperCase()));
+
+ticketAccessToken.addEventListener("input", () => {
+    auditRequestId++;
+    auditList.replaceChildren();
+    auditStatus.textContent = "";
+    closeStatus.textContent = "";
+});
 
 ticketInput.addEventListener("input", () => {
     saveCloseRetry(null);
@@ -118,7 +134,7 @@ closeForm.addEventListener("submit", async (event) => {
         return;
     }
 
-    previewClose.disabled = ticketInput.disabled = true;
+    previewClose.disabled = ticketInput.disabled = ticketAccessToken.disabled = true;
     try {
         pendingClose = await postTicketClose("preview", { ticket_id: ticketId });
         confirmClose.textContent = "确认关闭 " + pendingClose.ticket_id;
@@ -126,7 +142,7 @@ closeForm.addEventListener("submit", async (event) => {
     } catch (error) {
         closeStatus.textContent = error.message;
     } finally {
-        previewClose.disabled = ticketInput.disabled = false;
+        previewClose.disabled = ticketInput.disabled = ticketAccessToken.disabled = false;
     }
 });
 
@@ -135,7 +151,7 @@ confirmClose.addEventListener("click", async () => {
 
     const confirmationId = pendingClose.confirmation_id;
     saveCloseRetry(pendingClose);
-    previewClose.disabled = ticketInput.disabled = confirmClose.disabled = true;
+    previewClose.disabled = ticketInput.disabled = confirmClose.disabled = ticketAccessToken.disabled = true;
     try {
         const result = await postTicketClose("confirm", { confirmation_id: confirmationId });
         pendingClose = null;
@@ -151,8 +167,11 @@ confirmClose.addEventListener("click", async () => {
             closeStatus.textContent = error.message;
         } else {
             showCloseRetry();
+            if (error.status === 401 || error.status === 403) {
+                closeStatus.textContent = error.message;
+            }
         }
     } finally {
-        previewClose.disabled = ticketInput.disabled = confirmClose.disabled = false;
+        previewClose.disabled = ticketInput.disabled = confirmClose.disabled = ticketAccessToken.disabled = false;
     }
 });

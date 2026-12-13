@@ -3,6 +3,7 @@ const messageInput = document.querySelector("#message-input");
 const chatMessages = document.querySelector("#chat-messages");
 const submitButton = chatForm.querySelector('button[type="submit"]');
 const stopButton = document.querySelector("#stop-chat");
+const chatTicketToken = document.querySelector("#ticket-access-token");
 const clearHistoryButton = document.querySelector(
     "#clear-history",
 );
@@ -12,9 +13,11 @@ const savedHistory = localStorage.getItem(
 );
 
 //去浏览器里面的localStorage里面取出bankCopilotHistory的值，如果有值就解析成数组，如果没有值就初始化为空数组
-const conversationHistory = savedHistory
+const publicHistory = savedHistory
     ? JSON.parse(savedHistory)
     : [];
+let conversationHistory = publicHistory;
+let chatCredential = "";
 let activeRequest = null;
 
 /**
@@ -62,11 +65,30 @@ for (const item of conversationHistory) {
     addMessage(item.role, item.content);
 }
 
+function updateChatCredential() {
+    const token = chatTicketToken.value.trim();
+    if (token === chatCredential) return;
+
+    activeRequest?.abort();
+    chatCredential = token;
+    conversationHistory = token ? [] : publicHistory;
+    chatMessages.replaceChildren();
+    if (!conversationHistory.length) {
+        addMessage("assistant", "你好，请问有什么可以帮助你？");
+    }
+    for (const item of conversationHistory) {
+        addMessage(item.role, item.content);
+    }
+}
+
+chatTicketToken.addEventListener("input", updateChatCredential);
+
 /**
  * 清除聊天历史记录
  */
 clearHistoryButton.addEventListener("click", () => {
     activeRequest?.abort();
+    publicHistory.length = 0;
     conversationHistory.length = 0;
     localStorage.removeItem("bankCopilotHistory");
     window.location.reload();
@@ -82,6 +104,7 @@ stopButton.addEventListener("click", () => activeRequest?.abort());
 //async就是异步函数
 chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    updateChatCredential();
 
     // 如果正在发送消息，则直接返回，避免重复发送
     if (activeRequest) {
@@ -97,6 +120,7 @@ chatForm.addEventListener("submit", async (event) => {
     }
 
     // 设置发送状态，禁用提交按钮，防止重复发送
+    const token = chatCredential;
     const controller = new AbortController();
     activeRequest = controller;
     submitButton.disabled = true;
@@ -127,6 +151,7 @@ chatForm.addEventListener("submit", async (event) => {
             signal: controller.signal,
             headers: {
                 "Content-Type": "application/json",
+                ...(token && { Authorization: "Bearer " + token }),
             },
             // 将用户消息和历史对话转换为JSON字符串作为请求体发送
             body: JSON.stringify({
@@ -138,6 +163,10 @@ chatForm.addEventListener("submit", async (event) => {
         controller.signal.throwIfAborted();
 
         // 如果响应状态码不是200，则抛出错误
+        if (response.status === 401) {
+            assistantMessageElement.textContent = "AI：请检查工单管理中的访问令牌。";
+            return;
+        }
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
@@ -237,10 +266,12 @@ chatForm.addEventListener("submit", async (event) => {
         }
 
         // 将历史对话保存到浏览器的localStorage中，键名为"bankCopilotHistory"，值为JSON字符串
-        localStorage.setItem(
-            "bankCopilotHistory",
-            JSON.stringify(conversationHistory),
-        );
+        if (!token) {
+            localStorage.setItem(
+                "bankCopilotHistory",
+                JSON.stringify(conversationHistory),
+            );
+        }
     } catch (error) {
         if (controller.signal.aborted) {
             assistantMessageElement.textContent = assistantAnswer
