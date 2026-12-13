@@ -174,6 +174,16 @@ curl -i http://127.0.0.1:8000/health
 
 `/chat/stream` 可能已经发送 HTTP `200`，之后才出现模型错误。这时响应流会发出 `error` 事件，服务端会用原请求编号记录 `chat_stream_failed`。请求追踪日志记录路由模板、错误类型和工具名等排查字段，省略聊天正文、访问令牌和上游错误正文。
 
+## Day 18 请求耗时和结果
+
+请求结束时，服务端日志会记录 `status`、`outcome` 和 `duration_ms`。耗时从请求进入应用开始，到服务端处理结束为止，包含流式生成过程。
+
+```text
+request_id=… method=POST route=/chat/stream status=200 outcome=error duration_ms=1542.8
+```
+
+用 `outcome` 判断流式聊天的结果。`success` 表示服务端生成并发送完回复，`error` 表示请求或生成报错，`interrupted` 表示响应未完整发出，例如客户端在生成中断开连接。
+
 ## 关单记录
 
 Day 16 使用服务端配置的员工访问令牌演示身份认证和工单级权限。生成两枚临时演示令牌，并将输出的一行追加到本地 `.env`：

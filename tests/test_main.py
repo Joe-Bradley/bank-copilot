@@ -1,3 +1,4 @@
+import asyncio
 import json
 from sqlite3 import OperationalError
 from types import SimpleNamespace
@@ -9,9 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from openai import APIError
 from openai.types.chat import ChatCompletionMessage
+from starlette.requests import ClientDisconnect
+from starlette.responses import StreamingResponse
 
 import llm
 import main
+import request_trace
 import ticket_tools
 
 client = TestClient(main.app)
@@ -28,8 +32,55 @@ def test_request_ids_are_generated_per_request(caplog):
     second = invalid.headers["X-Request-ID"]
     assert UUID(first).version == UUID(second).version == 4
     assert first != second
-    assert f"request_id={first} method=GET route=/health" in caplog.messages
-    assert f"request_id={second} method=POST route=/chat" in caplog.messages
+    assert any(line.startswith(f"request_id={first} method=GET route=/health status=200 outcome=success duration_ms=")
+               for line in caplog.messages)
+    assert any(line.startswith(f"request_id={second} method=POST route=/chat status=422 outcome=error duration_ms=")
+               for line in caplog.messages)
+
+
+def test_stream_summary_records_duration_after_generation(monkeypatch, caplog):
+    caplog.set_level("INFO", logger=main.logger.name)
+    ticks = iter([10.0, 12.5])
+    monkeypatch.setattr(request_trace, "perf_counter", lambda: next(ticks))
+
+    def fake_stream(*args, **kwargs):
+        yield "第一段"
+        assert not any("duration_ms=" in line for line in caplog.messages)
+        yield "第二段"
+
+    monkeypatch.setattr(main, "stream_deepseek", fake_stream)
+    response = client.post("/chat/stream", json={"message": "你好"})
+
+    assert response.status_code == 200
+    assert json.loads(response.text.splitlines()[-1]) == {"type": "done"}
+    request_id = response.headers["X-Request-ID"]
+    assert f"request_id={request_id} method=POST route=/chat/stream status=200 outcome=success duration_ms=2500.0" in caplog.messages
+
+
+def test_stream_summary_tracks_disconnect_before_body_completes(caplog):
+    caplog.set_level("INFO", logger=main.logger.name)
+    scope = {"type": "http", "method": "POST", "asgi": {"spec_version": "2.4"}}
+
+    async def stream():
+        yield b"first chunk"
+        yield b"second chunk"
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    sent = []
+
+    async def send(message):
+        if len(sent) == 2:
+            raise OSError("client disconnected")
+        sent.append(message)
+
+    response = request_trace.RequestTraceMiddleware(StreamingResponse(stream()))
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(response(scope, receive, send))
+
+    assert sent[1]["body"] == b"first chunk"
+    assert any("status=200 outcome=interrupted" in line for line in caplog.messages)
 
 
 def test_chat_failure_logs_request_id_without_provider_error_text(monkeypatch, caplog):
@@ -60,6 +111,7 @@ def test_unexpected_chat_failure_returns_request_id(monkeypatch, caplog):
 
 
 def test_unexpected_stream_failure_sends_error_after_partial_answer(monkeypatch, caplog):
+    caplog.set_level("INFO", logger=main.logger.name)
     def broken_stream(*args, **kwargs):
         yield "第一段"
         raise RuntimeError("private details")
@@ -74,6 +126,8 @@ def test_unexpected_stream_failure_sends_error_after_partial_answer(monkeypatch,
     ]
     request_id = response.headers["X-Request-ID"]
     assert f"request_id={request_id} chat_stream_failed error=RuntimeError" in caplog.messages
+    assert any(line.startswith(f"request_id={request_id} method=POST route=/chat/stream status=200 outcome=error duration_ms=")
+               for line in caplog.messages)
     assert "private details" not in caplog.text
 
 

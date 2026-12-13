@@ -2,14 +2,14 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Path as PathParam, Response
+from fastapi import FastAPI, HTTPException, Path as PathParam, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openai import APIError
 from pydantic import BaseModel, Field
 
 from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
-from request_trace import internal_server_error, logger, request_id, trace_request
+from request_trace import RequestTraceMiddleware, internal_server_error, logger, request_id
 from retrieval import retrieve_product_context
 from ticket_auth import OptionalTicketOperator, RequiredTicketOperator
 from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
@@ -19,7 +19,7 @@ BASE_DIR = Path(__file__).resolve().parent
 
 #创建一个 FastAPI 应用，并把它保存到变量 app 中
 app = FastAPI()
-app.middleware("http")(trace_request)
+app.add_middleware(RequestTraceMiddleware)
 app.add_exception_handler(Exception, internal_server_error)
 
 class TicketCloseRequest(BaseModel):
@@ -151,7 +151,9 @@ def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Respo
 
 
 @app.post("/chat/stream")
-def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress: bool = False):
+def chat_stream(
+    request: ChatRequest, http_request: Request, operator: OptionalTicketOperator, progress: bool = False,
+):
     message = request.message.strip()
 
     if not message:
@@ -162,6 +164,7 @@ def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress
 
     history = [item.model_dump() for item in request.history]
     context = retrieve_product_context(message, history=history)
+    http_request.state.stream_outcome = "interrupted"
 
     def response_stream():
         try:
@@ -174,6 +177,7 @@ def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress
                     event = {"type": "answer", "content": content}
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except (APIError, IncompleteResponseError) as exc:
+            http_request.state.stream_outcome = "error"
             logger.warning("request_id=%s chat_stream_failed error=%s", request_id.get(), type(exc).__name__)
             error_message = str(exc) if isinstance(exc, IncompleteResponseError) else "大模型服务暂时不可用"
             yield json.dumps(
@@ -181,11 +185,13 @@ def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress
                 ensure_ascii=False,
             ) + "\n"
         except Exception as exc:
+            http_request.state.stream_outcome = "error"
             logger.error("request_id=%s chat_stream_failed error=%s", request_id.get(), type(exc).__name__)
             yield json.dumps(
                 {"type": "error", "message": "回复中断，请稍后重试"}, ensure_ascii=False,
             ) + "\n"
         else:
+            http_request.state.stream_outcome = "success"
             yield json.dumps({"type": "done"}) + "\n"
 
     return StreamingResponse(
