@@ -9,7 +9,7 @@ from openai import APIError
 from pydantic import BaseModel, Field
 
 from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
-from request_trace import logger, request_id, trace_request
+from request_trace import internal_server_error, logger, request_id, trace_request
 from retrieval import retrieve_product_context
 from ticket_auth import OptionalTicketOperator, RequiredTicketOperator
 from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
@@ -20,6 +20,7 @@ BASE_DIR = Path(__file__).resolve().parent
 #创建一个 FastAPI 应用，并把它保存到变量 app 中
 app = FastAPI()
 app.middleware("http")(trace_request)
+app.add_exception_handler(Exception, internal_server_error)
 
 class TicketCloseRequest(BaseModel):
     ticket_id: str = Field(pattern=r"^T-[0-9]{4}$")
@@ -178,6 +179,11 @@ def chat_stream(request: ChatRequest, operator: OptionalTicketOperator, progress
             yield json.dumps(
                 {"type": "error", "message": error_message},
                 ensure_ascii=False,
+            ) + "\n"
+        except Exception as exc:
+            logger.error("request_id=%s chat_stream_failed error=%s", request_id.get(), type(exc).__name__)
+            yield json.dumps(
+                {"type": "error", "message": "回复中断，请稍后重试"}, ensure_ascii=False,
             ) + "\n"
         else:
             yield json.dumps({"type": "done"}) + "\n"

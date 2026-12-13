@@ -45,6 +45,38 @@ def test_chat_failure_logs_request_id_without_provider_error_text(monkeypatch, c
     assert "private provider response" not in caplog.text
 
 
+def test_unexpected_chat_failure_returns_request_id(monkeypatch, caplog):
+    monkeypatch.setattr(main, "ask_deepseek", Mock(side_effect=RuntimeError("private details")))
+    response = TestClient(main.app, raise_server_exceptions=False).post(
+        "/chat", json={"message": "你好"},
+    )
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert response.headers["Cache-Control"] == "no-store"
+    request_id = response.headers["X-Request-ID"]
+    assert f"request_id={request_id} request_failed error=RuntimeError" in caplog.messages
+    assert "private details" not in caplog.text
+
+
+def test_unexpected_stream_failure_sends_error_after_partial_answer(monkeypatch, caplog):
+    def broken_stream(*args, **kwargs):
+        yield "第一段"
+        raise RuntimeError("private details")
+
+    monkeypatch.setattr(main, "stream_deepseek", broken_stream)
+    response = client.post("/chat/stream", json={"message": "你好"})
+
+    assert response.status_code == 200
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {"type": "answer", "content": "第一段"},
+        {"type": "error", "message": "回复中断，请稍后重试"},
+    ]
+    request_id = response.headers["X-Request-ID"]
+    assert f"request_id={request_id} chat_stream_failed error=RuntimeError" in caplog.messages
+    assert "private details" not in caplog.text
+
+
 def test_stream_tool_failure_uses_same_request_id(monkeypatch, caplog, ticket_headers):
     schema, _ = llm.TICKET_TOOL_HANDLERS["lookup_ticket"]
     monkeypatch.setitem(llm.TICKET_TOOL_HANDLERS, "lookup_ticket", (
