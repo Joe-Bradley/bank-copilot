@@ -47,8 +47,19 @@
             >
             <button type="submit">发送</button>
         </form>
+        <details>
+            <summary>关闭工单</summary>
+            <form id="ticket-close-form">
+                <label for="ticket-close-id">工单编号</label>
+                <input id="ticket-close-id" placeholder="T-1025" required>
+                <button type="submit">预览</button>
+                <button type="button" id="ticket-close-confirm" hidden></button>
+                <p id="ticket-close-status" role="status"></p>
+            </form>
+        </details>
     </main>
 
     <script src="/static/app.js?v=20260916-5"></script>
+    <script src="/static/ticket-close.js"></script>
 </body>
 </html>

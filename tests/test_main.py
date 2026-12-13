@@ -1,12 +1,55 @@
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx2
+import pytest
 from fastapi.testclient import TestClient
 from openai import APIError
+from openai.types.chat import ChatCompletionMessage
 
+import llm
 import main
 
 client = TestClient(main.app)
+
+
+@pytest.mark.parametrize("use_tool", [False, True], ids=["direct", "after-tool"])
+@pytest.mark.parametrize("finish_reason, status_code", [("stop", 200), ("length", 502)])
+def test_chat_checks_final_answer_finish_reason(monkeypatch, use_tool, finish_reason, status_code):
+    content = "T-1024 正在处理中"
+    final_reply = SimpleNamespace(choices=[SimpleNamespace(
+        message=SimpleNamespace(content=content, tool_calls=None),
+        finish_reason=finish_reason,
+    )])
+    replies = [final_reply]
+    if use_tool:
+        tool_reply = ChatCompletionMessage.model_validate({
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "lookup_ticket",
+                    "arguments": '{"ticket_id":"T-1024"}',
+                },
+            }],
+        })
+        replies.insert(0, SimpleNamespace(choices=[SimpleNamespace(
+            message=tool_reply, finish_reason="tool_calls",
+        )]))
+
+    create = Mock(side_effect=replies)
+    monkeypatch.setattr(llm.client.chat.completions, "create", create)
+
+    response = client.post("/chat", json={"message": "查一下 T-1024", "user_name": "Joe"})
+
+    assert create.call_count == (2 if use_tool else 1)
+    assert response.status_code == status_code
+    if status_code == 200:
+        assert response.json() == {"answer": f"Joe，{content}"}
+    else:
+        assert response.json() == {"detail": "回复达到长度上限，请缩短问题后重试"}
 
 
 def test_chat_passes_retrieved_context_to_llm(
@@ -89,6 +132,7 @@ def test_chat_stream_passes_context_to_llm(
     assert [json.loads(line) for line in response.text.splitlines()] == [
         {"type": "answer", "content": "第一段"},
         {"type": "answer", "content": "第二段"},
+        {"type": "done"},
     ]
     assert response.headers[
         "content-type"
@@ -169,7 +213,10 @@ def test_chat_stream_follow_up_uses_history_context(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert json.loads(response.text) == {"type": "answer", "content": "测试回答"}
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {"type": "answer", "content": "测试回答"},
+        {"type": "done"},
+    ]
     assert captured["history"][0]["role"] == "user"
     assert captured["context"] is not None
     assert "星河成长账户" in captured["context"]

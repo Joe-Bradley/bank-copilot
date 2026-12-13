@@ -8,14 +8,38 @@ from fastapi.staticfiles import StaticFiles
 from openai import APIError
 from pydantic import BaseModel, Field
 
-from llm import ask_deepseek, stream_deepseek
+from llm import IncompleteResponseError, ask_deepseek, stream_deepseek
 from retrieval import retrieve_product_context
+from ticket_tools import TicketCloseError, close_ticket, prepare_ticket_close
 
 #在找到 main.py 所在的文件夹，并把它保存为 BASE_DIR
 BASE_DIR = Path(__file__).resolve().parent
 
 #创建一个 FastAPI 应用，并把它保存到变量 app 中
 app = FastAPI()
+
+class TicketCloseRequest(BaseModel):
+    ticket_id: str = Field(pattern=r"^T-[0-9]{4}$")
+
+
+class TicketCloseConfirmation(BaseModel):
+    confirmation_id: str
+
+
+@app.post("/tickets/close/preview")
+def preview_ticket_close(request: TicketCloseRequest):
+    try:
+        return prepare_ticket_close(request.ticket_id)
+    except TicketCloseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.post("/tickets/close/confirm")
+def confirm_ticket_close(request: TicketCloseConfirmation):
+    try:
+        return close_ticket(request.confirmation_id)
+    except TicketCloseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 #这段代码是把项目里的 static 文件夹开放给浏览器访问
@@ -98,6 +122,8 @@ def chat(request: ChatRequest):
             status_code=502,
             detail="大模型服务暂时不可用",
         ) from exc
+    except IncompleteResponseError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     #返回ChatResponse对象，answer属性为"{request.user_name}，{answer}"，即在answer前加上用户的名字
     return ChatResponse(answer=f"{request.user_name}，{answer}")
@@ -130,6 +156,13 @@ def chat_stream(request: ChatRequest):
                 {"type": "error", "message": "大模型服务暂时不可用"},
                 ensure_ascii=False,
             ) + "\n"
+        except IncompleteResponseError as exc:
+            yield json.dumps(
+                {"type": "error", "message": str(exc)},
+                ensure_ascii=False,
+            ) + "\n"
+        else:
+            yield json.dumps({"type": "done"}) + "\n"
 
     return StreamingResponse(
         # 它会把 Python 字符串编码成 UTF-8 字节；浏览器收到字节后才解码。所以你看到 Uint8Array(159)，下一步才得到刚才那段中文 chunk。

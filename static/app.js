@@ -109,6 +109,8 @@ chatForm.addEventListener("submit", async (event) => {
     messageInput.value = "";
 
 
+    let assistantAnswer = "";
+
     // 发送消息到服务器，并处理响应
     try {
         // 发送POST请求到服务器的/chat/stream接口，传递用户消息和历史对话
@@ -139,10 +141,9 @@ chatForm.addEventListener("submit", async (event) => {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
 
-        // 初始化AI助手的回答内容为空字符串
-        let assistantAnswer = "";
         let buffer = "";
         let hasError = false;
+        let isComplete = false;
 
         function handleLine(line) {
             if (!line) return;
@@ -153,6 +154,8 @@ chatForm.addEventListener("submit", async (event) => {
             } else if (event.type === "error") {
                 hasError = true;
                 assistantMessageElement.textContent = "AI：" + assistantAnswer + "\n[" + event.message + "]";
+            } else if (event.type === "done") {
+                isComplete = true;
             } else {
                 throw new Error("未知的响应类型");
             }
@@ -197,6 +200,9 @@ chatForm.addEventListener("submit", async (event) => {
 
         // 出错时展示提示，但不保存这一轮对话
         if (hasError) return;
+        if (!isComplete) {
+            throw new Error("未收到回复完成事件");
+        }
 
         // 将用户消息和AI助手的回答添加到历史对话中
         conversationHistory.push(
@@ -224,8 +230,10 @@ chatForm.addEventListener("submit", async (event) => {
             JSON.stringify(conversationHistory),
         );
     } catch (error) {
-        // 如果请求失败，则将AI助手的消息元素的文本内容设置为"AI：请求失败，请稍后重试"，并在控制台输出错误信息
-        assistantMessageElement.textContent = "AI：请求失败，请稍后重试";
+        assistantMessageElement.textContent = assistantAnswer
+            ? "AI：" + assistantAnswer + "\n[回复中断，请稍后重试]"
+            : "AI：请求失败，请稍后重试";
+        scrollToLatest();
         console.error(error);
     } finally {
         // 无论请求成功还是失败，都将发送状态重置为false，启用提交按钮，并将输入框聚焦
