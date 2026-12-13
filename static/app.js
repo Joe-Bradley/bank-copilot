@@ -2,6 +2,7 @@ const chatForm = document.querySelector("#chat-form");
 const messageInput = document.querySelector("#message-input");
 const chatMessages = document.querySelector("#chat-messages");
 const submitButton = chatForm.querySelector('button[type="submit"]');
+const stopButton = document.querySelector("#stop-chat");
 const clearHistoryButton = document.querySelector(
     "#clear-history",
 );
@@ -14,7 +15,7 @@ const savedHistory = localStorage.getItem(
 const conversationHistory = savedHistory
     ? JSON.parse(savedHistory)
     : [];
-let isSending = false;
+let activeRequest = null;
 
 /**
  * 添加消息到聊天窗口
@@ -65,10 +66,13 @@ for (const item of conversationHistory) {
  * 清除聊天历史记录
  */
 clearHistoryButton.addEventListener("click", () => {
+    activeRequest?.abort();
     conversationHistory.length = 0;
     localStorage.removeItem("bankCopilotHistory");
     window.location.reload();
 });
+
+stopButton.addEventListener("click", () => activeRequest?.abort());
 
 /**
  * 处理聊天表单提交事件
@@ -80,7 +84,7 @@ chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     // 如果正在发送消息，则直接返回，避免重复发送
-    if (isSending) {
+    if (activeRequest) {
         return;
     }
 
@@ -93,8 +97,11 @@ chatForm.addEventListener("submit", async (event) => {
     }
 
     // 设置发送状态，禁用提交按钮，防止重复发送
-    isSending = true;
+    const controller = new AbortController();
+    activeRequest = controller;
     submitButton.disabled = true;
+    submitButton.hidden = true;
+    stopButton.hidden = false;
 
     // 将用户消息添加到聊天窗口
     addMessage("user", message);
@@ -110,12 +117,14 @@ chatForm.addEventListener("submit", async (event) => {
 
 
     let assistantAnswer = "";
+    let reader;
 
     // 发送消息到服务器，并处理响应
     try {
         // 发送POST请求到服务器的/chat/stream接口，传递用户消息和历史对话
-        const response = await fetch("/chat/stream", {
+        const response = await fetch("/chat/stream?progress=true", {
             method: "POST",
+            signal: controller.signal,
             headers: {
                 "Content-Type": "application/json",
             },
@@ -126,6 +135,7 @@ chatForm.addEventListener("submit", async (event) => {
                 history: conversationHistory.slice(-10),
             }),
         });
+        controller.signal.throwIfAborted();
 
         // 如果响应状态码不是200，则抛出错误
         if (!response.ok) {
@@ -138,7 +148,7 @@ chatForm.addEventListener("submit", async (event) => {
         }
 
         // 获取响应体的可读流，并创建文本解码器
-        const reader = response.body.getReader();
+        reader = response.body.getReader();
         const decoder = new TextDecoder();
 
         let buffer = "";
@@ -151,6 +161,10 @@ chatForm.addEventListener("submit", async (event) => {
             if (event.type === "answer") {
                 assistantAnswer += event.content;
                 assistantMessageElement.textContent = "AI：" + assistantAnswer;
+            } else if (event.type === "progress") {
+                if (!assistantAnswer && event.stage === "querying_tickets") {
+                    assistantMessageElement.textContent = "AI：正在查询工单……";
+                }
             } else if (event.type === "error") {
                 hasError = true;
                 assistantMessageElement.textContent = "AI：" + assistantAnswer + "\n[" + event.message + "]";
@@ -162,14 +176,12 @@ chatForm.addEventListener("submit", async (event) => {
             scrollToLatest();
         }
 
-        // 将AI助手的消息元素的文本内容设置为"AI："
-        assistantMessageElement.textContent = "AI：";
-
         // 循环读取响应体的流，直到读取完毕
-        while (true) {
+        while (!isComplete && !hasError) {
 
             // 请求读取一块数据，如果读取完毕，则done为true，否则为false
             const { value, done } = await reader.read();
+            controller.signal.throwIfAborted();
 
             // 如果读取完毕，则跳出循环
             if (done) {
@@ -230,14 +242,22 @@ chatForm.addEventListener("submit", async (event) => {
             JSON.stringify(conversationHistory),
         );
     } catch (error) {
-        assistantMessageElement.textContent = assistantAnswer
-            ? "AI：" + assistantAnswer + "\n[回复中断，请稍后重试]"
-            : "AI：请求失败，请稍后重试";
+        if (controller.signal.aborted) {
+            assistantMessageElement.textContent = assistantAnswer
+                ? "AI：" + assistantAnswer + "\n[已停止生成]"
+                : "AI：已停止生成";
+        } else {
+            assistantMessageElement.textContent = assistantAnswer
+                ? "AI：" + assistantAnswer + "\n[回复中断，请稍后重试]"
+                : "AI：请求失败，请稍后重试";
+            console.error(error);
+        }
         scrollToLatest();
-        console.error(error);
     } finally {
-        // 无论请求成功还是失败，都将发送状态重置为false，启用提交按钮，并将输入框聚焦
-        isSending = false;
+        reader?.releaseLock();
+        activeRequest = null;
+        stopButton.hidden = true;
+        submitButton.hidden = false;
         submitButton.disabled = false;
         messageInput.focus();
     }

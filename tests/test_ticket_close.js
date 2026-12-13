@@ -7,15 +7,23 @@ const script = readFileSync(join(__dirname, "../static/ticket-close.js"), "utf8"
 const storage = new Map();
 const confirmation = { confirmation_id: "original", ticket_id: "T-1025" };
 const submittedIds = [];
+const closedAt = "2026-12-13T06:00:00+00:00";
+const auditRecords = [{ previous_status: "已完成", new_status: "已关闭", closed_at: closedAt }];
 
-function loadPage({ expired = false } = {}) {
+function loadPage({ expired = false, getAudit = async () => auditRecords } = {}) {
     const element = () => ({
+        children: [],
         addEventListener(event, handler) { this[event] = handler; },
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
     });
     const form = element();
     const input = { ...element(), value: "T-1025" };
     const confirm = element();
     const status = {};
+    const auditButton = element();
+    const auditStatus = {};
+    const auditList = element();
     const details = {};
     form.querySelector = () => ({});
     form.closest = () => details;
@@ -24,10 +32,13 @@ function loadPage({ expired = false } = {}) {
         "#ticket-close-id": input,
         "#ticket-close-confirm": confirm,
         "#ticket-close-status": status,
+        "#ticket-close-audit-button": auditButton,
+        "#ticket-close-audit-status": auditStatus,
+        "#ticket-close-audit-list": auditList,
     };
 
     runInNewContext(script, {
-        document: { querySelector: (selector) => elements[selector] },
+        document: { querySelector: (selector) => elements[selector], createElement: element },
         sessionStorage: {
             getItem: (key) => storage.get(key) ?? null,
             setItem: (key, value) => storage.set(key, value),
@@ -36,6 +47,10 @@ function loadPage({ expired = false } = {}) {
         async fetch(url, options) {
             if (url === "/tickets/close/preview") {
                 return { ok: true, json: async () => confirmation };
+            }
+            if (url.endsWith("/close-audit")) {
+                assert.equal(options.cache, "no-store");
+                return { ok: true, json: () => getAudit(url) };
             }
             assert.equal(url, "/tickets/close/confirm");
             submittedIds.push(JSON.parse(options.body).confirmation_id);
@@ -55,7 +70,7 @@ function loadPage({ expired = false } = {}) {
             };
         },
     });
-    return { form, confirm, status, details };
+    return { form, input, confirm, status, details, auditButton, auditStatus, auditList };
 }
 
 async function testRetryAfterRefresh() {
@@ -76,6 +91,10 @@ async function testRetryAfterRefresh() {
     assert.equal(refreshedPage.status.textContent, "T-1025 已关闭");
     assert.equal(refreshedPage.confirm.hidden, true);
     assert.equal(storage.size, 0);
+    await new Promise(setImmediate);
+    assert.equal(refreshedPage.auditStatus.textContent, "T-1025 的关单记录");
+    assert.equal(refreshedPage.auditList.children[0].children[0], "已完成 → 已关闭 · ");
+    assert.equal(refreshedPage.auditList.children[0].children[1].dateTime, closedAt);
     console.log("Ticket confirmation retry after refresh passed");
 }
 
@@ -90,7 +109,39 @@ async function testExpiredRetry() {
     console.log("Expired confirmation handling passed");
 }
 
-testRetryAfterRefresh().then(testExpiredRetry).catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-});
+async function testOlderAuditResponseDoesNotReplaceCurrentTicket() {
+    let resolveFirst;
+    const firstResponse = new Promise((resolve) => { resolveFirst = resolve; });
+    const page = loadPage({
+        getAudit: async (url) => url.includes("T-1025") ? firstResponse : [],
+    });
+    const firstQuery = page.auditButton.click();
+    page.input.value = " t-1024 ";
+    page.input.input();
+    await page.auditButton.click();
+    resolveFirst(auditRecords);
+    await firstQuery;
+
+    assert.equal(page.auditStatus.textContent, "T-1024 暂无关单记录");
+    assert.equal(page.auditList.children.length, 0);
+    console.log("Stale audit response handling passed");
+}
+
+async function testAuditFailureKeepsCloseConfirmation() {
+    const page = loadPage({ getAudit: async () => { throw new Error("Network error"); } });
+    await page.form.submit({ preventDefault() {} });
+    await page.auditButton.click();
+    assert.equal(page.auditStatus.textContent, "关单记录加载失败，请重试。");
+    assert.equal(page.confirm.textContent, "确认关闭 T-1025");
+    assert.equal(page.confirm.hidden, false);
+    console.log("Audit query failure handling passed");
+}
+
+testRetryAfterRefresh()
+    .then(testExpiredRetry)
+    .then(testOlderAuditResponseDoesNotReplaceCurrentTicket)
+    .then(testAuditFailureKeepsCloseConfirmation)
+    .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+    });

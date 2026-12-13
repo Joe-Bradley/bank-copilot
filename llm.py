@@ -1,11 +1,22 @@
 import json
+import logging
 import os
 import re
+from enum import Enum
+from sqlite3 import OperationalError
 
 from dotenv import load_dotenv
 from openai import OpenAI
+from openai.types.chat import ChatCompletionMessage
+from openai.types.chat.chat_completion import Choice
 
-from ticket_tools import lookup_ticket, ticket_tool
+from ticket_tools import (
+    TicketCloseError,
+    list_ticket_close_audit,
+    lookup_ticket,
+    ticket_close_audit_tool,
+    ticket_tool,
+)
 
 load_dotenv()
 
@@ -21,6 +32,12 @@ client = OpenAI(
     max_retries=1,
 )
 
+TICKET_TOOL_HANDLERS = {
+    ticket_tool["function"]["name"]: (ticket_tool, lookup_ticket),
+    ticket_close_audit_tool["function"]["name"]: (ticket_close_audit_tool, list_ticket_close_audit),
+}
+logger = logging.getLogger(__name__)
+
 
 #输出的是messages列表，包含系统消息、历史消息和用户当前输入的消息，数据结构是一个字典列表，每个字典有role和content两个键，role表示消息的角色，可以是"system"、"user"或"assistant"，content表示消息的内容，是一个字符串。
 def build_messages(
@@ -32,6 +49,10 @@ def build_messages(
         "你是一名面向初学者的中文AI老师。"
         "回答时先给结论，再用一个生活化例子解释，"
         "控制在100字以内。"
+        "\n工单当前状态和关单时间以工具结果为准。"
+        "没有关单记录时，说明查不到关闭时间，不要猜测。"
+        "部分查询失败时，先给出已查到的信息，再说明哪项查询失败。"
+        "关单须由用户在工单管理中确认。"
     )
 
     if context:
@@ -67,55 +88,56 @@ def build_messages(
     return messages
 
 
-def _prepare_tool_response(messages: list[dict]) -> tuple[str, str | None] | None:
+def _run_ticket_tool(name: str, raw_arguments: str) -> dict | list:
+    tool = TICKET_TOOL_HANDLERS.get(name)
+    if tool is None:
+        return {"error": "该工单工具不可用"}
+    _, handler = tool
+
+    try:
+        arguments = json.loads(raw_arguments)
+    except json.JSONDecodeError:
+        return {"error": "工单查询参数不是有效的 JSON"}
+
+    ticket_id = arguments.get("ticket_id") if isinstance(arguments, dict) else None
+    if not isinstance(ticket_id, str) or not ticket_id.strip():
+        return {"error": "请提供工单编号"}
+    ticket_id = ticket_id.strip().upper()
+    if not re.fullmatch(r"T-[0-9]{4}", ticket_id):
+        return {"error": "请输入类似 T-1024 的工单编号"}
+
+    try:
+        return handler(ticket_id)
+    except TicketCloseError as exc:
+        return {"error": str(exc)}
+    except OperationalError:
+        logger.warning("SQLite query failed for ticket tool %s", name, exc_info=True)
+        return {"error": "工单数据暂时无法查询，请稍后重试"}
+
+
+def _request_ticket_reply(messages: list[dict]) -> Choice:
     response = client.chat.completions.create(
         model="deepseek-flash",
         messages=messages,
         stream=False,
-        tools=[ticket_tool],
+        tools=[schema for schema, _ in TICKET_TOOL_HANDLERS.values()],
     )
 
     choice = response.choices[0]
-    reply = choice.message
+    if choice.message.tool_calls and choice.finish_reason != "tool_calls":
+        raise IncompleteResponseError("工单查询指令未完整生成，请重试")
+    return choice
 
-    if reply.tool_calls:
-        if choice.finish_reason != "tool_calls":
-            raise IncompleteResponseError("工单查询指令未完整生成，请重试")
-        messages.append(reply.model_dump(exclude_none=True))
 
-        # 遍历工具调用，检查是否为lookup_ticket工具，并处理参数和返回结果·
-        for tool_call in reply.tool_calls:
-            if tool_call.function.name != "lookup_ticket":
-                raise RuntimeError(f"未知工具: {tool_call.function.name}")
-
-            #尝试解析工具调用的参数，如果解析失败则将arguments设置为None
-            try:
-                arguments = json.loads(tool_call.function.arguments)
-            except json.JSONDecodeError:
-                arguments = None
-
-            #根据工具调用的参数获取ticket_id，如果参数不是字典类型则将ticket_id设置为None
-            ticket_id = (
-                arguments.get("ticket_id") if isinstance(arguments, dict) else None
-            )
-            #对ticket_id进行处理，去除首尾空格并转换为大写，如果ticket_id不是字符串类型或者为空，则返回错误信息，如果ticket_id不符合T-1024的格式，则返回错误信息，否则调用lookup_ticket函数查找票据信息，并将结果添加到messages列表中
-            if isinstance(ticket_id, str):
-                ticket_id = ticket_id.strip().upper()
-
-            if not isinstance(ticket_id, str) or not ticket_id:
-                result = {"error": "请提供工单编号"}
-            elif not re.fullmatch(r"T-[0-9]{4}", ticket_id):
-                result = {"error": "请输入类似 T-1024 的工单编号"}
-            else:
-                result = lookup_ticket(ticket_id)
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.id,
-                "content": json.dumps(result, ensure_ascii=False),
-            })
-        return None
-
-    return reply.content or "", choice.finish_reason
+def _append_tool_results(messages: list[dict], reply: ChatCompletionMessage) -> None:
+    messages.append(reply.model_dump(exclude_none=True))
+    for tool_call in reply.tool_calls or ():
+        result = _run_ticket_tool(tool_call.function.name, tool_call.function.arguments)
+        messages.append({
+            "role": "tool",
+            "tool_call_id": tool_call.id,
+            "content": json.dumps(result, ensure_ascii=False),
+        })
 
 
 def ask_deepseek(
@@ -124,20 +146,18 @@ def ask_deepseek(
     context: str | None = None,
 ) -> str:
     messages = build_messages(message, history, context)
-    answer = _prepare_tool_response(messages)
-    if answer is not None:
-        content, finish_reason = answer
-    else:
+    choice = _request_ticket_reply(messages)
+    if choice.message.tool_calls:
+        _append_tool_results(messages, choice.message)
         response = client.chat.completions.create(
             model="deepseek-flash",
             messages=messages,
             stream=False,
         )
         choice = response.choices[0]
-        content = choice.message.content
-        finish_reason = choice.finish_reason
 
-    _check_finish_reason(finish_reason)
+    _check_finish_reason(choice.finish_reason)
+    content = choice.message.content
     if not content:
         raise IncompleteResponseError("模型未返回回复，请稍后重试")
 
@@ -146,6 +166,10 @@ def ask_deepseek(
 
 class IncompleteResponseError(RuntimeError):
     """The model ended without a complete answer or tool request."""
+
+
+class ChatProgress(Enum):
+    QUERYING_TICKETS = "querying_tickets"
 
 
 def _check_finish_reason(finish_reason: str | None) -> None:
@@ -159,18 +183,24 @@ def stream_deepseek(
     message: str,
     history: list[dict[str, str]] | None = None,
     context: str | None = None,
+    *,
+    include_progress: bool = False,
 ):
 
     messages = build_messages(message, history, context)
-    answer = _prepare_tool_response(messages)
-    if answer is not None:
-        content, finish_reason = answer
+    choice = _request_ticket_reply(messages)
+    if not choice.message.tool_calls:
+        content = choice.message.content
         if content:
             yield content
-        _check_finish_reason(finish_reason)
+        _check_finish_reason(choice.finish_reason)
         if not content:
             raise IncompleteResponseError("模型未返回回复，请稍后重试")
         return
+
+    if include_progress:
+        yield ChatProgress.QUERYING_TICKETS
+    _append_tool_results(messages, choice.message)
 
     response = client.chat.completions.create(
         model="deepseek-flash",

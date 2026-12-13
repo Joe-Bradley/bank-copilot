@@ -144,6 +144,8 @@ curl -s -X POST http://127.0.0.1:8000/chat \
 
 `POST /chat/stream` 会在 DeepSeek 生成内容时逐行返回 JSON（NDJSON），正常内容的 `type` 为 `answer`。`curl -N` 会关闭客户端缓冲，让每条消息到达后立即显示。
 
+客户端可用 `POST /chat/stream?progress=true` 订阅查询进度。模型请求查询工单时，服务端会在执行工具前发送 `{"type":"progress","stage":"querying_tickets"}`。进度消息用于界面提示，不计入回答正文。
+
 ```bash
 curl -N -i -X POST http://127.0.0.1:8000/chat/stream \
   -H "Content-Type: application/json" \
@@ -159,3 +161,11 @@ curl -N -i -X POST http://127.0.0.1:8000/chat/stream \
 ```
 
 空白消息会在流开始前返回 `400`。如果模型服务在流开始后失败，HTTP 状态码已经发送，接口会发送 `type` 为 `error` 的消息；浏览器显示提示，并且不保存这一轮对话。
+
+网页可在回复过程中点击「停止生成」。浏览器会中止请求，保留已显示的文字，本轮对话不会加入历史。
+
+## 关单记录
+
+展开首页的「工单管理」，输入工单号并点击「查看关单记录」。关单需要先预览，再由用户确认。成功关单时，SQLite 在同一事务里更新状态、保存确认结果和记录 UTC 关闭时间。用原凭证重试成功的确认会返回原结果。
+
+`GET /tickets/{ticket_id}/close-audit` 返回关单记录。已有工单暂无记录时返回 `[]`，工单不存在时返回 `404`。旧记录不会补填关闭时间。也可以在聊天中问「T-1025 什么时候关闭的？」，Copilot 会通过工单工具读取同一份记录。

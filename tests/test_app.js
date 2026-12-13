@@ -12,18 +12,25 @@ const previousHistory = [
 const question = "查一下 T-1024";
 const answer = "工单 T-1024 正在处理中。";
 
-async function submitChat(terminalEvent) {
+async function submitChat(terminalEvent, { withProgress = false, stopAt = null } = {}) {
     const storage = new Map([[historyKey, JSON.stringify(previousHistory)]]);
     const messages = [];
+    const seenBubbles = [];
     const input = { value: question, focus() {} };
     const button = { disabled: false };
+    const stopButton = {
+        hidden: true,
+        addEventListener(event, handler) { this[event] = handler; },
+    };
     let submit;
+    let released = false;
     const elements = {
         "#chat-form": {
             querySelector: () => button,
             addEventListener: (_, handler) => { submit = handler; },
         },
         "#message-input": input,
+        "#stop-chat": stopButton,
         "#chat-messages": { appendChild: (element) => messages.push(element) },
         "#clear-history": { addEventListener() {} },
     };
@@ -34,6 +41,17 @@ async function submitChat(terminalEvent) {
     const firstChunk = chunks.shift();
     const splitAt = firstChunk.indexOf(Buffer.from("工")) + 1;
     chunks.unshift(firstChunk.subarray(0, splitAt), firstChunk.subarray(splitAt));
+    if (withProgress) {
+        chunks.unshift(Buffer.from('{"type":"progress","stage":"querying_tickets"}\n'));
+    }
+
+    function stopRequest(signal) {
+        return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            stopButton.click();
+            assert.equal(signal.aborted, true);
+        });
+    }
 
     runInNewContext(app, {
         document: {
@@ -44,26 +62,43 @@ async function submitChat(terminalEvent) {
             getItem: (key) => storage.get(key),
             setItem: (key, value) => storage.set(key, value),
         },
-        fetch: async () => ({
-            ok: true,
-            body: {
-                getReader: () => ({
-                    async read() {
-                        const value = chunks.shift();
-                        return { value, done: value === undefined };
-                    },
-                }),
-            },
-        }),
+        fetch: async (url, { signal }) => {
+            assert.equal(url, "/chat/stream?progress=true");
+            assert.equal(button.hidden, true);
+            assert.equal(stopButton.hidden, false);
+            if (stopAt === "headers") return stopRequest(signal);
+            return {
+                ok: true,
+                body: {
+                    getReader: () => ({
+                        async read() {
+                            const bubble = messages[messages.length - 1].textContent;
+                            seenBubbles.push(bubble);
+                            if (stopAt === "partial-answer" && bubble === "AI：" + answer) {
+                                return stopRequest(signal);
+                            }
+                            const value = chunks.shift();
+                            return { value, done: value === undefined };
+                        },
+                        releaseLock() { released = true; },
+                    }),
+                },
+            };
+        },
+        AbortController,
         TextDecoder,
         console: { error() {} },
     });
 
     await submit({ preventDefault() {} });
     assert.equal(button.disabled, false);
+    assert.equal(button.hidden, false);
+    assert.equal(stopButton.hidden, true);
+    assert.equal(released, stopAt !== "headers");
     return {
         bubble: messages[messages.length - 1].textContent,
         history: JSON.parse(storage.get(historyKey)),
+        seenBubbles,
     };
 }
 
@@ -84,7 +119,20 @@ async function runTests() {
     assert.equal(interrupted.bubble, "AI：" + answer + "\n[回复中断，请稍后重试]");
     assert.deepEqual(interrupted.history, previousHistory);
 
-    console.log("3 chat stream scenarios passed");
+    const progressing = await submitChat({ type: "done" }, { withProgress: true });
+    assert.deepEqual(progressing.seenBubbles.slice(0, 2), ["AI：正在思考……", "AI：正在查询工单……"]);
+    assert.equal(progressing.bubble, "AI：" + answer);
+    assert.deepEqual(progressing.history, completed.history);
+
+    const stoppedBeforeReply = await submitChat({ type: "done" }, { stopAt: "headers" });
+    assert.equal(stoppedBeforeReply.bubble, "AI：已停止生成");
+    assert.deepEqual(stoppedBeforeReply.history, previousHistory);
+
+    const stoppedAfterPartial = await submitChat({ type: "done" }, { stopAt: "partial-answer" });
+    assert.equal(stoppedAfterPartial.bubble, "AI：" + answer + "\n[已停止生成]");
+    assert.deepEqual(stoppedAfterPartial.history, previousHistory);
+
+    console.log("6 chat stream scenarios passed");
 }
 
 runTests().catch((error) => {

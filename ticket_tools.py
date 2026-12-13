@@ -1,5 +1,6 @@
 import sqlite3
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from secrets import token_urlsafe
 from time import time
@@ -37,6 +38,16 @@ def ticket_transaction():
                 result_status TEXT
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS ticket_close_audit (
+                confirmation_id TEXT PRIMARY KEY NOT NULL
+                    REFERENCES ticket_close_confirmations(confirmation_id),
+                ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id),
+                previous_status TEXT NOT NULL,
+                new_status TEXT NOT NULL,
+                closed_at TEXT NOT NULL
+            )
+        """)
         db.executemany(
             "INSERT OR IGNORE INTO tickets (ticket_id, status) VALUES (?, ?)",
             [(ticket_id, ticket["status"]) for ticket_id, ticket in INITIAL_TICKETS.items()],
@@ -52,6 +63,21 @@ def lookup_ticket(ticket_id: str) -> dict[str, str]:
     if row is None:
         return {"error": "未找到该工单"}
     return {"status": row[0]}
+
+
+def list_ticket_close_audit(ticket_id: str) -> list[dict[str, str]]:
+    with ticket_transaction() as db:
+        if db.execute("SELECT 1 FROM tickets WHERE ticket_id = ?", (ticket_id,)).fetchone() is None:
+            raise TicketCloseError(404, "未找到该工单")
+        db.row_factory = sqlite3.Row
+        rows = db.execute(
+            """
+            SELECT ticket_id, previous_status, new_status, closed_at
+            FROM ticket_close_audit WHERE ticket_id = ? ORDER BY rowid DESC
+            """,
+            (ticket_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def prepare_ticket_close(ticket_id: str) -> dict[str, str]:
@@ -90,37 +116,56 @@ def close_ticket(confirmation_id: str) -> dict[str, str]:
         ticket_id, expires_at, result_status = row
         if result_status is not None:
             return {"ticket_id": ticket_id, "status": result_status}
-        if expires_at <= time():
+        confirmed_at = time()
+        if expires_at <= confirmed_at:
             raise TicketCloseError(409, "确认已失效，请重新预览")
 
+        previous_status, new_status = "已完成", "已关闭"
         updated = db.execute(
             "UPDATE tickets SET status = ? WHERE ticket_id = ? AND status = ?",
-            ("已关闭", ticket_id, "已完成"),
+            (new_status, ticket_id, previous_status),
         )
         if updated.rowcount != 1:
             raise TicketCloseError(409, "工单状态已变化，请重新查询")
         db.execute(
             "UPDATE ticket_close_confirmations SET result_status = ? WHERE confirmation_id = ?",
-            ("已关闭", confirmation_id),
+            (new_status, confirmation_id),
         )
-    return {"ticket_id": ticket_id, "status": "已关闭"}
+        db.execute(
+            """
+            INSERT INTO ticket_close_audit
+                (confirmation_id, ticket_id, previous_status, new_status, closed_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (confirmation_id, ticket_id, previous_status, new_status,
+             datetime.fromtimestamp(confirmed_at, tz=UTC).isoformat()),
+        )
+    return {"ticket_id": ticket_id, "status": new_status}
 
+
+TICKET_TOOL_PARAMETERS = {
+    "type": "object",
+    "properties": {
+        "ticket_id": {"type": "string", "description": "工单编号，例如 T-1024。"},
+    },
+    "required": ["ticket_id"],
+}
 
 ticket_tool = {
     "type": "function",
     "function": {
         "name": "lookup_ticket",
         "description": "根据工单编号查询处理状态，例如 T-1024。",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "ticket_id": {
-                    "type": "string",
-                    "description": "工单编号，例如 T-1024。",
-                }
-            },
-            "required": ["ticket_id"],
-        },
+        "parameters": TICKET_TOOL_PARAMETERS,
+    },
+}
+
+ticket_close_audit_tool = {
+    "type": "function",
+    "function": {
+        "name": "list_ticket_close_audit",
+        "description": "查询指定工单的关单记录，包括状态变化和 UTC 关闭时间。记录为空时无法得知历史关闭时间。",
+        "parameters": TICKET_TOOL_PARAMETERS,
     },
 }
 

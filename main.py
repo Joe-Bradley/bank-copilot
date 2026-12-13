@@ -2,15 +2,15 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path as PathParam
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from openai import APIError
 from pydantic import BaseModel, Field
 
-from llm import IncompleteResponseError, ask_deepseek, stream_deepseek
+from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
 from retrieval import retrieve_product_context
-from ticket_tools import TicketCloseError, close_ticket, prepare_ticket_close
+from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
 
 #在找到 main.py 所在的文件夹，并把它保存为 BASE_DIR
 BASE_DIR = Path(__file__).resolve().parent
@@ -38,6 +38,14 @@ def preview_ticket_close(request: TicketCloseRequest):
 def confirm_ticket_close(request: TicketCloseConfirmation):
     try:
         return close_ticket(request.confirmation_id)
+    except TicketCloseError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get("/tickets/{ticket_id}/close-audit")
+def get_ticket_close_audit(ticket_id: str = PathParam(pattern=r"^T-[0-9]{4}$")):
+    try:
+        return list_ticket_close_audit(ticket_id)
     except TicketCloseError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -131,7 +139,7 @@ def chat(request: ChatRequest):
 
 
 @app.post("/chat/stream")
-def chat_stream(request: ChatRequest):
+def chat_stream(request: ChatRequest, progress: bool = False):
     message = request.message.strip()
 
     if not message:
@@ -145,11 +153,12 @@ def chat_stream(request: ChatRequest):
 
     def response_stream():
         try:
-            for content in stream_deepseek(message, history, context):
-                yield json.dumps(
-                    {"type": "answer", "content": content},
-                    ensure_ascii=False,
-                ) + "\n"
+            for content in stream_deepseek(message, history, context, include_progress=progress):
+                if isinstance(content, ChatProgress):
+                    event = {"type": "progress", "stage": content.value}
+                else:
+                    event = {"type": "answer", "content": content}
+                yield json.dumps(event, ensure_ascii=False) + "\n"
         except APIError as exc:
             print(f"stream error = {exc!r}", flush=True)
             yield json.dumps(

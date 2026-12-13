@@ -10,7 +10,7 @@
     <link rel="icon" href="/favicon.ico" sizes="any">
     <link
         rel="stylesheet"
-        href="/static/style.css?v=20260916-3"
+        href="/static/style.css?v=20260916-4"
     >
 </head>
 
@@ -46,20 +46,24 @@
                 autocomplete="off"
             >
             <button type="submit">发送</button>
+            <button type="button" id="stop-chat" hidden>停止生成</button>
         </form>
-        <details>
-            <summary>关闭工单</summary>
+        <details class="ticket-panel">
+            <summary>工单管理</summary>
             <form id="ticket-close-form">
                 <label for="ticket-close-id">工单编号</label>
                 <input id="ticket-close-id" placeholder="T-1025" required>
-                <button type="submit">预览</button>
+                <button type="submit">预览关闭</button>
+                <button type="button" id="ticket-close-audit-button">查看关单记录</button>
                 <button type="button" id="ticket-close-confirm" hidden></button>
                 <p id="ticket-close-status" role="status"></p>
             </form>
+            <p id="ticket-close-audit-status" role="status"></p>
+            <ul id="ticket-close-audit-list" aria-label="关单记录"></ul>
         </details>
     </main>
 
-    <script src="/static/app.js?v=20260916-5"></script>
-    <script src="/static/ticket-close.js"></script>
+    <script src="/static/app.js?v=20260916-7"></script>
+    <script src="/static/ticket-close.js?v=2"></script>
 </body>
 </html>

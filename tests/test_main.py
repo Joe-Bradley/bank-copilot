@@ -10,8 +10,62 @@ from openai.types.chat import ChatCompletionMessage
 
 import llm
 import main
+import ticket_tools
 
 client = TestClient(main.app)
+
+
+def test_chat_stream_reads_audit_created_by_close_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(ticket_tools, "TICKET_DB_PATH", tmp_path / "tickets.sqlite3")
+    monkeypatch.setattr(ticket_tools, "time", lambda: 1000)
+    ticket_id = "T-1025"
+    preview = client.post("/tickets/close/preview", json={"ticket_id": ticket_id})
+    assert preview.status_code == 200
+    confirmed = client.post("/tickets/close/confirm", json={
+        "confirmation_id": preview.json()["confirmation_id"],
+    })
+    assert confirmed.status_code == 200
+
+    audit = client.get(f"/tickets/{ticket_id}/close-audit")
+    assert audit.status_code == 200
+    assert audit.json() == [{
+        "ticket_id": ticket_id, "previous_status": "已完成", "new_status": "已关闭",
+        "closed_at": "1970-01-01T00:16:40+00:00",
+    }]
+    tool_request = ChatCompletionMessage.model_validate({
+        "role": "assistant",
+        "tool_calls": [{
+            "id": "audit",
+            "type": "function",
+            "function": {
+                "name": "list_ticket_close_audit",
+                "arguments": json.dumps({"ticket_id": ticket_id}),
+            },
+        }],
+    })
+    answer = "T-1025 的关闭时间为 1970-01-01 00:16:40 UTC。"
+
+    def fake_create(*, messages, stream, **kwargs):
+        if not stream:
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=tool_request, finish_reason="tool_calls",
+            )])
+        assert messages[-1]["tool_call_id"] == "audit"
+        assert json.loads(messages[-1]["content"]) == audit.json()
+        return [SimpleNamespace(choices=[SimpleNamespace(
+            delta=SimpleNamespace(content=answer), finish_reason="stop",
+        )])]
+
+    monkeypatch.setattr(llm.client.chat.completions, "create", fake_create)
+    response = client.post("/chat/stream?progress=true", json={
+        "message": f"{ticket_id} 什么时候关闭的？",
+    })
+    assert response.status_code == 200
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {"type": "progress", "stage": "querying_tickets"},
+        {"type": "answer", "content": answer},
+        {"type": "done"},
+    ]
 
 
 @pytest.mark.parametrize("use_tool", [False, True], ids=["direct", "after-tool"])
@@ -105,7 +159,10 @@ def test_chat_stream_passes_context_to_llm(
         message,
         history,
         context,
+        *,
+        include_progress,
     ):
+        assert include_progress is False
         captured["history"] = history
         captured["context"] = context
 
@@ -191,7 +248,7 @@ def test_chat_follow_up_passes_history_context_to_llm(
 def test_chat_stream_follow_up_uses_history_context(monkeypatch):
     captured = {}
 
-    def fake_stream_deepseek(message, history, context):
+    def fake_stream_deepseek(message, history, context, *, include_progress):
         captured["history"] = history
         captured["context"] = context
         yield "测试回答"
@@ -222,9 +279,10 @@ def test_chat_stream_follow_up_uses_history_context(monkeypatch):
     assert "星河成长账户" in captured["context"]
 
 
-def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
-    def fake_stream_deepseek(message, history, context):
-        yield "你好"
+def test_chat_stream_reports_error_after_query_progress(monkeypatch):
+    def fake_stream_deepseek(message, history, context, *, include_progress):
+        assert include_progress is True
+        yield main.ChatProgress.QUERYING_TICKETS
         raise APIError(
             "test error",
             request=httpx2.Request("POST", "https://example.com"),
@@ -232,11 +290,11 @@ def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
         )
 
     monkeypatch.setattr(main, "stream_deepseek", fake_stream_deepseek)
-    response = client.post("/chat/stream", json={"message": "你好"})
+    response = client.post("/chat/stream?progress=true", json={"message": "查一下 T-1025"})
 
     assert response.status_code == 200
     assert [json.loads(line) for line in response.text.splitlines()] == [
-        {"type": "answer", "content": "你好"},
+        {"type": "progress", "stage": "querying_tickets"},
         {"type": "error", "message": "大模型服务暂时不可用"},
     ]
 
@@ -311,7 +369,7 @@ def test_chat_stream_rejects_system_role_in_history():
 
 def test_chat_stream_reports_error_after_partial_answer(monkeypatch):
     # 1. 模拟模型先返回一段回答，然后发生错误
-    def fake_stream_deepseek(message, history, context):
+    def fake_stream_deepseek(message, history, context, *, include_progress):
         yield "你好"
         raise APIError(
             "test error",
