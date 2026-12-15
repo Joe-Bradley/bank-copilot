@@ -184,6 +184,16 @@ request_id=… method=POST route=/chat/stream status=200 outcome=error duration_
 
 用 `outcome` 判断流式聊天的结果。`success` 表示服务端生成并发送完回复，`error` 表示请求或生成报错，`interrupted` 表示响应未完整发出，例如客户端在生成中断开连接。
 
+## Day 19 首段回答耗时
+
+`first_answer_ms` 记录从请求进入应用到服务端准备发送第一段 `answer` 正文的毫秒数。`progress` 事件可以先提示用户正在查询工单。未生成正文时，例如查询进度后直接报错，这个字段显示 `-`。如果已经生成正文，后续报错时也会保留首段耗时。
+
+```text
+request_id=… method=POST route=/chat/stream status=200 outcome=success duration_ms=2500.0 first_answer_ms=750.0
+```
+
+用 `X-Request-ID` 查找这条日志，可以同时查看首段等待时间和服务端总耗时。浏览器收到并显示正文的时间还受网络传输和页面渲染影响。
+
 ## 关单记录
 
 Day 16 使用服务端配置的员工访问令牌演示身份认证和工单级权限。生成两枚临时演示令牌，并将输出的一行追加到本地 `.env`：

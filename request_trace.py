@@ -14,6 +14,11 @@ request_id = ContextVar[str]("request_id", default="-")
 logger = logging.getLogger("uvicorn.error.bank_copilot")
 
 
+def mark_first_answer(request: Request) -> None:
+    if getattr(request.state, "first_answer_at", None) is None:
+        request.state.first_answer_at = perf_counter()
+
+
 class RequestTraceMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -61,12 +66,16 @@ class RequestTraceMiddleware:
             else:
                 outcome = state.get("stream_outcome", "success")
             duration_ms = (perf_counter() - started) * 1000
+            first_answer_at = state.get("first_answer_at")
+            first_answer_ms = "-"
+            if first_answer_at is not None:
+                first_answer_ms = f"{(first_answer_at - started) * 1000:.1f}"
             route = getattr(scope.get("route"), "path", "-")
             request_id.reset(token)
             logger.info(
-                "request_id=%s method=%s route=%s status=%s outcome=%s duration_ms=%.1f",
+                "request_id=%s method=%s route=%s status=%s outcome=%s duration_ms=%.1f first_answer_ms=%s",
                 correlation_id, scope["method"], route, status if status is not None else "-",
-                outcome, duration_ms,
+                outcome, duration_ms, first_answer_ms,
             )
 
 

@@ -9,7 +9,7 @@ from openai import APIError
 from pydantic import BaseModel, Field
 
 from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
-from request_trace import RequestTraceMiddleware, internal_server_error, logger, request_id
+from request_trace import RequestTraceMiddleware, internal_server_error, logger, mark_first_answer, request_id
 from retrieval import retrieve_product_context
 from ticket_auth import OptionalTicketOperator, RequiredTicketOperator
 from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
@@ -175,6 +175,7 @@ def chat_stream(
                     event = {"type": "progress", "stage": content.value}
                 else:
                     event = {"type": "answer", "content": content}
+                    mark_first_answer(http_request)
                 yield json.dumps(event, ensure_ascii=False) + "\n"
         except (APIError, IncompleteResponseError) as exc:
             http_request.state.stream_outcome = "error"
