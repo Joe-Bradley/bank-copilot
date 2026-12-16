@@ -127,25 +127,34 @@ def test_unexpected_stream_failure_sends_error_and_logs_first_answer(monkeypatch
 
     def broken_stream(*args, **kwargs):
         nonlocal now
+        now = 10.1
+        yield main.ChatProgress.QUERYING_TICKETS
         if has_answer:
             now = 10.5
             yield "第一段"
-        now = 11.0
+            now = 10.8
+            yield "第二段"
+        now = 11.2
         raise RuntimeError("private details")
 
     monkeypatch.setattr(main, "stream_deepseek", broken_stream)
     response = client.post("/chat/stream", json={"message": "你好"})
 
     assert response.status_code == 200
-    events = [{"type": "answer", "content": "第一段"}] if has_answer else []
-    events.append({"type": "error", "message": "回复中断，请稍后重试"})
-    assert [json.loads(line) for line in response.text.splitlines()] == events
+    events = [json.loads(line) for line in response.text.splitlines()]
+    assert [event["type"] for event in events] == (
+        ["progress", "answer", "answer", "error"] if has_answer else ["progress", "error"]
+    )
+    assert [event["content"] for event in events if event["type"] == "answer"] == (
+        ["第一段", "第二段"] if has_answer else []
+    )
+    assert events[-1] == {"type": "error", "message": "回复中断，请稍后重试"}
     request_id = response.headers["X-Request-ID"]
     assert f"request_id={request_id} chat_stream_failed error=RuntimeError" in caplog.messages
     first_answer_ms = "500.0" if has_answer else "-"
     assert (
         f"request_id={request_id} method=POST route=/chat/stream status=200 "
-        f"outcome=error duration_ms=1000.0 first_answer_ms={first_answer_ms}"
+        f"outcome=error duration_ms=1200.0 first_answer_ms={first_answer_ms}"
     ) in caplog.messages
     assert "private details" not in caplog.text
 
