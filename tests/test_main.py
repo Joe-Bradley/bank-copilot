@@ -138,7 +138,7 @@ def test_unexpected_stream_failure_sends_error_and_logs_first_answer(monkeypatch
         raise RuntimeError("private details")
 
     monkeypatch.setattr(main, "stream_deepseek", broken_stream)
-    response = client.post("/chat/stream", json={"message": "你好"})
+    response = client.post("/chat/stream", json={"message": "星河成长账户最低多少钱起存？"})
 
     assert response.status_code == 200
     events = [json.loads(line) for line in response.text.splitlines()]
@@ -324,7 +324,11 @@ def test_chat_passes_retrieved_context_to_llm(
 
     assert response.status_code == 200
     assert response.json() == {
-        "answer": "Joe，测试回答"
+        "answer": "Joe，测试回答",
+        "sources": [
+            {"file": "knowledge/products.md", "section": "星河成长账户"},
+            {"file": "knowledge/products.md", "section": "稳享养老存款"},
+        ],
     }
 
     assert captured["history"] == []
@@ -374,7 +378,10 @@ def test_chat_stream_passes_context_to_llm(
     assert [json.loads(line) for line in response.text.splitlines()] == [
         {"type": "answer", "content": "第一段"},
         {"type": "answer", "content": "第二段"},
-        {"type": "done"},
+        {"type": "done", "sources": [
+            {"file": "knowledge/products.md", "section": "星河成长账户"},
+            {"file": "knowledge/products.md", "section": "稳享养老存款"},
+        ]},
     ]
     assert response.headers[
         "content-type"
@@ -459,7 +466,9 @@ def test_chat_stream_follow_up_uses_history_context(monkeypatch):
     assert response.status_code == 200
     assert [json.loads(line) for line in response.text.splitlines()] == [
         {"type": "answer", "content": "测试回答"},
-        {"type": "done"},
+        {"type": "done", "sources": [
+            {"file": "knowledge/products.md", "section": "星河成长账户"},
+        ]},
     ]
     assert captured["history"][0]["role"] == "user"
     assert captured["context"] is not None

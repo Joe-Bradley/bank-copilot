@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -7,7 +8,7 @@ from time import time
 
 from ticket_auth import TicketOperator
 
-TICKET_DB_PATH = Path(__file__).with_name("tickets.sqlite3")
+TICKET_DB_PATH = Path(os.getenv("BANK_COPILOT_TICKET_DB_PATH", str(Path(__file__).with_name("tickets.sqlite3"))))
 CONFIRMATION_TTL_SECONDS = 300
 
 INITIAL_TICKETS = {

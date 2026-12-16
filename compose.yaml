@@ -1,0 +1,52 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:${BANK_COPILOT_PORT:-8000}:8000"
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      BANK_COPILOT_EMBEDDINGS: ${BANK_COPILOT_EMBEDDINGS:-hash}
+      BANK_COPILOT_EMBEDDING_API_KEY: ${BANK_COPILOT_EMBEDDING_API_KEY:-}
+      BANK_COPILOT_TICKET_GRANTS: ${BANK_COPILOT_TICKET_GRANTS:-}
+      BANK_COPILOT_VECTOR_DATABASE_URL: postgresql://copilot:copilot-demo@postgres:5432/copilot
+      BANK_COPILOT_REDIS_URL: redis://redis:6379/0
+      BANK_COPILOT_TICKET_DB_PATH: /app/data/tickets.sqlite3
+    volumes:
+      - tickets:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    init: true
+
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: copilot
+      POSTGRES_USER: copilot
+      POSTGRES_PASSWORD: copilot-demo
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U copilot -d copilot"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres:
+  tickets:

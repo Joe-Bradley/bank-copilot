@@ -8,9 +8,10 @@ from fastapi.staticfiles import StaticFiles
 from openai import APIError
 from pydantic import BaseModel, Field
 
+from knowledge_documents import KnowledgeKind
 from llm import ChatProgress, IncompleteResponseError, ask_deepseek, stream_deepseek
 from request_trace import RequestTraceMiddleware, internal_server_error, logger, mark_first_answer, request_id
-from retrieval import retrieve_product_context
+from retrieval import ProductSource, retrieve_product_context
 from ticket_auth import OptionalTicketOperator, RequiredTicketOperator
 from ticket_tools import TicketCloseError, close_ticket, list_ticket_close_audit, prepare_ticket_close
 
@@ -77,9 +78,9 @@ def home():
 def favicon():
     return FileResponse(BASE_DIR / "static" / "favicon.ico")
 
-#定义ChatResponse返回answer的类
 class ChatResponse(BaseModel):
     answer: str
+    sources: list[ProductSource] = Field(default_factory=list)
 
 #定义ChatMessage，有role和content两个属性，role只能是"user"或者"assistant"，content是字符串，长度在1到500之间
 class ChatMessage(BaseModel):
@@ -93,11 +94,12 @@ class ChatRequest(BaseModel):
 
     # history是一个ChatMessage对象的列表，最大长度为10
     history: list[ChatMessage] = Field(default_factory=list, max_length=10)
+    knowledge_kind: KnowledgeKind | None = None
 
 
 #定义一个POST请求的路由/chat，返回类型为ChatResponse
 #传入message、user_name和history三个参数，返回answer
-@app.post("/chat", response_model=ChatResponse)
+@app.post("/chat", response_model=ChatResponse, response_model_exclude_defaults=True)
 def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Response):
 
     #取出请求中的message，并去掉首尾空格
@@ -117,11 +119,10 @@ def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Respo
     history = [item.model_dump() for item in request.history]
 
 
-    #调用retrieve_product_context函数，传入message和history，获取context
-    #message是用户输入的问题，history是用户和助手的历史对话，context是匹配的产品知识内容，如果没有匹配的内容，返回None
-    context = retrieve_product_context(
+    product_context = retrieve_product_context(
         message,
         history=history,
+        kind=request.knowledge_kind,
     )
 
     #调用ask_deepseek函数，传入message、history和context，获取answer
@@ -129,7 +130,7 @@ def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Respo
         answer = ask_deepseek(
             message,
             history,
-            context,
+            product_context.context,
             operator=operator,
         )
 
@@ -146,7 +147,7 @@ def chat(request: ChatRequest, operator: OptionalTicketOperator, response: Respo
 
     #返回ChatResponse对象，answer属性为"{request.user_name}，{answer}"，即在answer前加上用户的名字
     response.headers["Cache-Control"] = "no-store"
-    return ChatResponse(answer=f"{request.user_name}，{answer}")
+    return ChatResponse(answer=f"{request.user_name}，{answer}", sources=product_context.sources)
 
 
 
@@ -163,13 +164,13 @@ def chat_stream(
         )
 
     history = [item.model_dump() for item in request.history]
-    context = retrieve_product_context(message, history=history)
+    product_context = retrieve_product_context(message, history=history, kind=request.knowledge_kind)
     http_request.state.stream_outcome = "interrupted"
 
     def response_stream():
         try:
             for content in stream_deepseek(
-                message, history, context, include_progress=progress, operator=operator,
+                message, history, product_context.context, include_progress=progress, operator=operator,
             ):
                 if isinstance(content, ChatProgress):
                     event = {"type": "progress", "stage": content.value}
@@ -193,7 +194,10 @@ def chat_stream(
             ) + "\n"
         else:
             http_request.state.stream_outcome = "success"
-            yield json.dumps({"type": "done"}) + "\n"
+            event = {"type": "done"}
+            if product_context.sources:
+                event["sources"] = [source.model_dump() for source in product_context.sources]
+            yield json.dumps(event, ensure_ascii=False) + "\n"
 
     return StreamingResponse(
         # 它会把 Python 字符串编码成 UTF-8 字节；浏览器收到字节后才解码。所以你看到 Uint8Array(159)，下一步才得到刚才那段中文 chunk。

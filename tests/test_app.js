@@ -14,11 +14,14 @@ const answer = "工单 T-1024 正在处理中。";
 const requestId = "a1b2c3";
 const requestReference = "\n请求编号：" + requestId;
 
-async function submitChat(terminalEvent, { withProgress = false, stopAt = null, token = "" } = {}) {
-    const storage = new Map([[historyKey, JSON.stringify(previousHistory)]]);
+async function submitChat(terminalEvent, {
+    withProgress = false, stopAt = null, token = "", savedHistory = previousHistory,
+    message = question, reply = answer,
+} = {}) {
+    const storage = new Map([[historyKey, JSON.stringify(savedHistory)]]);
     const messages = [];
     const seenBubbles = [];
-    const input = { value: question, focus() {} };
+    const input = { value: message, focus() {} };
     const button = { disabled: false };
     const stopButton = {
         hidden: true,
@@ -40,12 +43,12 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null, 
         "#ticket-access-token": { value: token, addEventListener() {} },
         "#clear-history": { addEventListener() {} },
     };
-    const events = [{ type: "answer", content: answer }];
+    const events = [{ type: "answer", content: reply }];
     if (terminalEvent) events.push(terminalEvent);
     const chunks = events.map((event) => Buffer.from(JSON.stringify(event) + "\n"));
     // Split a Chinese character across reads to exercise incremental decoding.
     const firstChunk = chunks.shift();
-    const splitAt = firstChunk.indexOf(Buffer.from("工")) + 1;
+    const splitAt = firstChunk.indexOf(Buffer.from(reply[0])) + 1;
     chunks.unshift(firstChunk.subarray(0, splitAt), firstChunk.subarray(splitAt));
     if (withProgress) {
         chunks.unshift(Buffer.from('{"type":"progress","stage":"querying_tickets"}\n'));
@@ -71,7 +74,9 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null, 
         fetch: async (url, { signal, headers, body }) => {
             assert.equal(url, "/chat/stream?progress=true");
             assert.equal(headers.Authorization, token ? "Bearer " + token : undefined);
-            assert.deepEqual(JSON.parse(body).history, token ? [] : previousHistory);
+            assert.deepEqual(JSON.parse(body).history, token ? [] : savedHistory.map(
+                ({ role, content }) => ({ role, content }),
+            ));
             assert.equal(button.hidden, true);
             assert.equal(stopButton.hidden, false);
             if (stopAt === "headers") return stopRequest(signal);
@@ -83,7 +88,7 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null, 
                         async read() {
                             const bubble = messages[messages.length - 1].textContent;
                             seenBubbles.push(bubble);
-                            if (stopAt === "partial-answer" && bubble === "AI：" + answer) {
+                            if (stopAt === "partial-answer" && bubble === "AI：" + reply) {
                                 return stopRequest(signal);
                             }
                             const value = chunks.shift();
@@ -99,6 +104,7 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null, 
         console: { error() {} },
     });
 
+    const restoredBubbles = messages.map((element) => element.textContent);
     await submit({ preventDefault() {} });
     assert.equal(button.disabled, false);
     assert.equal(button.hidden, false);
@@ -108,6 +114,7 @@ async function submitChat(terminalEvent, { withProgress = false, stopAt = null, 
         bubble: messages[messages.length - 1].textContent,
         history: JSON.parse(storage.get(historyKey)),
         seenBubbles,
+        restoredBubbles,
     };
 }
 
@@ -145,7 +152,18 @@ async function runTests() {
     assert.equal(stoppedAfterPartial.bubble, "AI：" + answer + "\n[已停止生成]");
     assert.deepEqual(stoppedAfterPartial.history, previousHistory);
 
-    console.log("7 chat stream scenarios passed");
+    const sources = [{ file: "knowledge/products.md", section: "星河成长账户" }];
+    const productReply = "最低起存金额为100元。";
+    const sourced = await submitChat({ type: "done", sources }, {
+        message: "星河成长账户的起存金额是多少？", reply: productReply,
+    });
+    assert.equal(sourced.bubble, "AI：" + productReply + "\n\n参考资料：\nknowledge/products.md → 星河成长账户");
+    assert.deepEqual(sourced.history.at(-1), { role: "assistant", content: productReply, sources });
+
+    const reloaded = await submitChat({ type: "done" }, { savedHistory: sourced.history });
+    assert.equal(reloaded.restoredBubbles.at(-1), sourced.bubble);
+
+    console.log("9 chat stream scenarios passed");
 }
 
 runTests().catch((error) => {

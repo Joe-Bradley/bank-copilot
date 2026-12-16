@@ -1,0 +1,50 @@
+{"id": "q01", "question": "星河成长账户最低多少钱起存？", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}], "facts": ["100元"]}
+{"id": "q02", "question": "星河账户适合多大年龄？", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}], "facts": ["18至35周岁"]}
+{"id": "q03", "question": "成长账户可通过什么渠道办理？", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}], "facts": ["手机银行", "营业网点"]}
+{"id": "q04", "question": "星河成长账户能提前支取吗？", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}], "facts": ["支持"]}
+{"id": "q05", "question": "星河账户提前支取的利息怎么算？", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}], "facts": ["活期利率"]}
+{"id": "q06", "question": "稳享养老存款最低起存金额？", "sources": [{"file": "knowledge/products.md", "section": "稳享养老存款"}], "facts": ["10,000元"]}
+{"id": "q07", "question": "稳享存款期限有几年？", "sources": [{"file": "knowledge/products.md", "section": "稳享养老存款"}], "facts": ["3年"]}
+{"id": "q08", "question": "稳享养老存款适用客户年龄？", "sources": [{"file": "knowledge/products.md", "section": "稳享养老存款"}], "facts": ["50周岁"]}
+{"id": "q09", "question": "稳享存款提前支取怎么计息？", "sources": [{"file": "knowledge/products.md", "section": "稳享养老存款"}], "facts": ["相关规则"]}
+{"id": "q10", "question": "稳享养老存款可以提前支取吗？", "sources": [{"file": "knowledge/products.md", "section": "稳享养老存款"}], "facts": ["支持"]}
+{"id": "q11", "question": "新市民安心贷能贷多少？", "sources": [{"file": "knowledge/products.md", "section": "新市民安心贷"}], "facts": ["200,000元"]}
+{"id": "q12", "question": "安心贷最长贷款期限是多少？", "sources": [{"file": "knowledge/products.md", "section": "新市民安心贷"}], "facts": ["3年"]}
+{"id": "q13", "question": "新市民安心贷如何申请？", "sources": [{"file": "knowledge/products.md", "section": "新市民安心贷"}], "facts": ["手机银行"]}
+{"id": "q14", "question": "对比安心贷的额度和期限。", "sources": [{"file": "knowledge/products.md", "section": "新市民安心贷"}], "facts": ["200,000元", "3年"]}
+{"id": "q15", "question": "安心贷在哪里申请？", "sources": [{"file": "knowledge/products.md", "section": "新市民安心贷"}], "facts": ["手机银行"]}
+{"id": "q16", "question": "联系电话变更在哪提交？", "sources": [{"file": "knowledge/operations.md", "section": "客户资料更新"}], "facts": ["客户资料管理台"]}
+{"id": "q17", "question": "联系方式更新应该选哪个入口？", "sources": [{"file": "knowledge/operations.md", "section": "客户资料更新"}], "facts": ["联系方式更新"]}
+{"id": "q18", "question": "更新证件地址需要上传什么？", "sources": [{"file": "knowledge/operations.md", "section": "客户资料更新"}], "facts": ["正面影像"]}
+{"id": "q19", "question": "资料更新完成后系统给什么回执？", "sources": [{"file": "knowledge/operations.md", "section": "客户资料更新"}], "facts": ["资料更新回执"]}
+{"id": "q20", "question": "客户资料更新的证件影像要求？", "sources": [{"file": "knowledge/operations.md", "section": "客户资料更新"}], "facts": ["正面影像"]}
+{"id": "q21", "question": "来电投诉在哪个系统录入？", "sources": [{"file": "knowledge/operations.md", "section": "投诉登记与流转"}], "facts": ["服务登记台"]}
+{"id": "q22", "question": "投诉登记需要填写哪些字段？", "sources": [{"file": "knowledge/operations.md", "section": "投诉登记与流转"}], "facts": ["客户诉求", "来电时间", "受理渠道"]}
+{"id": "q23", "question": "投诉首次反馈的时限是多少？", "sources": [{"file": "knowledge/operations.md", "section": "投诉登记与流转"}], "facts": ["2个工作日"]}
+{"id": "q24", "question": "投诉登记后生成什么编号？", "sources": [{"file": "knowledge/operations.md", "section": "投诉登记与流转"}], "facts": ["投诉编号"]}
+{"id": "q25", "question": "受理投诉时，来电时间是必填的吗？", "sources": [{"file": "knowledge/operations.md", "section": "投诉登记与流转"}], "facts": ["来电时间"]}
+{"id": "q26", "question": "电子回单能下载成什么格式？", "sources": [{"file": "knowledge/operations.md", "section": "电子回单下载"}], "facts": ["PDF"]}
+{"id": "q27", "question": "单次最多能下载多少张电子回单？", "sources": [{"file": "knowledge/operations.md", "section": "电子回单下载"}], "facts": ["20张"]}
+{"id": "q28", "question": "企业服务门户的交易查询可以下载什么？", "sources": [{"file": "knowledge/operations.md", "section": "电子回单下载"}], "facts": ["电子回单"]}
+{"id": "q29", "question": "历史回单可以跨月检索吗？", "sources": [{"file": "knowledge/operations.md", "section": "电子回单下载"}], "facts": ["跨月检索"]}
+{"id": "q30", "question": "回单按哪个日期查询？", "sources": [{"file": "knowledge/operations.md", "section": "电子回单下载"}], "facts": ["交易日期"]}
+{"id": "q31", "question": "每日对账使用哪两类流水？", "sources": [{"file": "knowledge/operations.md", "section": "运营对账与差异复核"}], "facts": ["清算流水", "柜面流水"]}
+{"id": "q32", "question": "对账差异登记在哪里？", "sources": [{"file": "knowledge/operations.md", "section": "运营对账与差异复核"}], "facts": ["差异复核台账"]}
+{"id": "q33", "question": "发现差异后由哪个岗位确认？", "sources": [{"file": "knowledge/operations.md", "section": "运营对账与差异复核"}], "facts": ["复核岗"]}
+{"id": "q34", "question": "差异台账要记录哪些字段？", "sources": [{"file": "knowledge/operations.md", "section": "运营对账与差异复核"}], "facts": ["差异金额", "业务日期", "原交易编号"]}
+{"id": "q35", "question": "差异复核需要保存原交易编号吗？", "sources": [{"file": "knowledge/operations.md", "section": "运营对账与差异复核"}], "facts": ["原交易编号"]}
+{"id": "q36", "question": "网点交接需要填什么单？", "sources": [{"file": "knowledge/operations.md", "section": "网点交接清单"}], "facts": ["电子交接单"]}
+{"id": "q37", "question": "交接单由谁签名确认？", "sources": [{"file": "knowledge/operations.md", "section": "网点交接清单"}], "facts": ["交接双方"]}
+{"id": "q38", "question": "网点交接清单记录哪些内容？", "sources": [{"file": "knowledge/operations.md", "section": "网点交接清单"}], "facts": ["未结事项", "凭证数量", "钥匙编号"]}
+{"id": "q39", "question": "交接班记录按什么归档？", "sources": [{"file": "knowledge/operations.md", "section": "网点交接清单"}], "facts": ["网点代码"]}
+{"id": "q40", "question": "交接时记录钥匙编号吗？", "sources": [{"file": "knowledge/operations.md", "section": "网点交接清单"}], "facts": ["钥匙编号"]}
+{"id": "q41", "question": "测试环境的客户编号以前缀什么开头？", "sources": [{"file": "knowledge/operations.md", "section": "测试环境与样本数据"}], "facts": ["DEMO"]}
+{"id": "q42", "question": "样本数据哪天重置？", "sources": [{"file": "knowledge/operations.md", "section": "测试环境与样本数据"}], "facts": ["每周三"]}
+{"id": "q43", "question": "如何重新生成测试样本数据？", "sources": [{"file": "knowledge/operations.md", "section": "测试环境与样本数据"}], "facts": ["演示管理台"]}
+{"id": "q44", "question": "测试数据导出到哪里？", "sources": [{"file": "knowledge/operations.md", "section": "测试环境与样本数据"}], "facts": ["样本目录"]}
+{"id": "q45", "question": "比较星河成长账户和稳享养老存款的起存金额", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}, {"file": "knowledge/products.md", "section": "稳享养老存款"}], "facts": ["100元", "10,000元"]}
+{"id": "q46", "question": "那在哪里办理？", "sources": [{"file": "knowledge/products.md", "section": "星河成长账户"}], "facts": ["营业网点"], "previous_question": "星河成长账户多少钱起存？"}
+{"id": "q47", "question": "那每次最多选几张？", "sources": [{"file": "knowledge/operations.md", "section": "电子回单下载"}], "facts": ["20张"], "previous_question": "电子回单下载支持什么格式？", "kind": "reference"}
+{"id": "q48", "question": "告诉我月亮账户的最低起存金额", "sources": [], "facts": []}
+{"id": "q49", "question": "你好", "sources": [], "facts": []}
+{"id": "q50", "question": "查询 T-1024 工单状态", "sources": [], "facts": []}

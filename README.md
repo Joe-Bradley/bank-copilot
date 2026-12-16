@@ -6,9 +6,10 @@
 
 - FastAPI 普通与流式聊天接口
 - DeepSeek 流式回答
-- Markdown 产品知识库
-- 产品名称及别名关键词检索
-- 多产品对比检索
+- Markdown 与文本型 PDF 知识库，答案附文件、章节和 PDF 页码
+- 产品别名匹配、BM25 与向量检索、多文档重排序
+- PostgreSQL/pgvector 持久化向量，Redis 缓存检索结果
+- 50 题检索评测与 Docker Compose 部署
 - 最多 10 条多轮对话历史
 - 浏览器 `localStorage` 持久化
 - 清空对话
@@ -37,19 +38,19 @@ http://127.0.0.1:8000/
 ```text
 bank-copilot/
 ├── knowledge/
-│   └── products.md       # 教学用产品知识库
-├── tests/
-│   ├── test_main.py      # 普通与流式路由集成测试
-│   └── test_retrieval.py # 检索单元测试
-├── main.py              # FastAPI 路由和 HTTP 响应
-├── llm.py               # DeepSeek 模型调用
-├── retrieval.py         # 产品关键词检索
-├── static/
-│   ├── index.html       # 页面结构
-│   ├── app.js           # 聊天交互和历史记录
-│   └── style.css        # 页面样式
-├── pyproject.toml
-└── README.md
+│   ├── products.md        # 虚构产品和别名
+│   └── operations.md      # 虚构运营手册
+├── evaluation/            # 带预期出处和事实的题库
+├── static/                # 聊天和工单操作页面
+├── tests/                 # Python 和浏览器脚本测试
+├── main.py                # FastAPI 请求和流式接口
+├── llm.py                 # DeepSeek 调用和工单工具编排
+├── retrieval.py           # 检索、历史追问和出处组装
+├── knowledge_documents.py # 文档解析与分块
+├── knowledge_search.py    # BM25 和向量生成
+├── knowledge_storage.py   # pgvector 和 Redis 接入
+├── evaluate.py            # 评测入口
+└── compose.yaml           # 应用、数据库、缓存三服务
 ```
 
 ## Browser Chat
@@ -193,6 +194,66 @@ request_id=… method=POST route=/chat/stream status=200 outcome=success duratio
 ```
 
 用 `X-Request-ID` 查找这条日志，可以同时查看首段等待时间和服务端总耗时。浏览器收到并显示正文的时间还受网络传输和页面渲染影响。
+
+## Day 20 知识库出处
+
+以「星河成长账户最低多少钱起存？」为例，服务端检索到产品段落后，将正文交给模型，同时从 Markdown 文件路径和标题生成出处。产品别名命中同一段时只列一次，对比多个产品时会列出命中的多个段落。追问沿用历史里匹配到的产品资料。
+
+- `POST /chat` 在回答 JSON 中返回 `sources`。
+- `POST /chat/stream` 在成功完成时将 `sources` 放在最后一条 `done` 消息中。
+- 未检索到产品资料时响应省略 `sources`。流式回答报错时只发送错误提示，网页不会将这一轮保存到历史。
+
+```json
+{"type":"done","sources":[{"file":"knowledge/products.md","section":"星河成长账户"}]}
+```
+
+网页在回答下方显示参考资料。普通聊天刷新后会恢复已保存的出处。带工单令牌的聊天只在当前页面内存中保存。出处代表本轮提供给模型的资料，可用文件名和章节核对回答里的具体事实。
+
+## 多文档检索
+
+把 UTF-8 Markdown 或文本型 PDF 放进 `knowledge/` 或 `BANK_COPILOT_KNOWLEDGE_DIR` 指定的知识目录。Markdown 按标题分节，PDF 按页提取文字，再对长段落分块。PDF 出处含从 1 开始的页码。扫描件需要先做 OCR。演示知识库使用虚构资料。
+
+- `products.md` 或 `products/` 下的 Markdown 用二级标题定义产品，写成 `正式名称 | 别名`。精确命中优先保留所有匹配产品的资料。
+- 其他 Markdown 和 PDF 走 BM25 与向量检索，再按关键词覆盖与标题匹配重排序。遇到「那……」一类追问时，检索会尝试拼上最近的用户问题。
+- 两个聊天接口都可传 `knowledge_kind`，使用 `product` 或 `reference` 缩小范围。
+- 默认 `hash` 用词项哈希生成本地向量，适合离线练习。配置 `BANK_COPILOT_EMBEDDINGS=openai` 和 `BANK_COPILOT_EMBEDDING_API_KEY` 可启用语义向量。此模式会把文档片段和检索查询发送给 OpenAI。
+- PostgreSQL 按知识库内容和向量模型版本存储向量。Redis 用查询摘要和版本作为键，缓存命中的片段编号 10 分钟。未配置时走本地检索。Redis 连接失败时直接检索，pgvector 连接失败时在应用内计算向量相似度。
+
+```mermaid
+flowchart TD
+    D[Markdown 与 PDF] --> C[章节与分页分块]
+    C --> S[检索索引]
+    Q[用户问题与上下文] --> R[别名匹配与混合检索]
+    S --> R
+    P[pgvector] <--> R
+    K[Redis] <--> R
+    R --> L[DeepSeek 生成回答]
+    R --> A[文件与章节出处]
+    L --> B[FastAPI 聊天响应]
+    A --> B
+```
+
+## 评测与部署
+
+```bash
+uv run --locked python -m pytest -q
+node --test tests/test_app.js tests/test_ticket_close.js
+uv run --locked python -m evaluate
+```
+
+题库覆盖产品别名、多产品对比、手册检索、多轮追问、无资料以及工单问题。默认离线检查预期出处、首条命中和上下文事实。用 `--live` 可以额外向 DeepSeek 提问并检查生成答案是否包含预期事实。用 `--dataset` 可以指定单独的评测集。
+
+本机演示可以用 Compose 启动完整栈。首次运行时从 `.env.example` 创建 `.env` 并填入 DeepSeek 密钥。已有 `.env` 时继续使用现有配置。
+
+```bash
+docker compose up --build --wait
+docker compose exec app python -m evaluate
+docker compose down
+```
+
+应用在 `http://127.0.0.1:8000`，PostgreSQL 和 Redis 仅在 Compose 网络内访问。工单 SQLite 和 PostgreSQL 分别使用持久卷。本机直接运行继续使用项目目录里的工单数据库。容器演示使用独立的工单数据库。
+
+诊断时用 `docker compose logs app` 查看请求编号、耗时、流式结果及知识库降级日志。容器健康检查通过 `/health` 验证 Web 进程启动。完整栈还可用 `docker compose exec app python -m evaluate` 检查实际检索。
 
 ## 关单记录
 

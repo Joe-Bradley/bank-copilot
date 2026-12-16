@@ -25,9 +25,10 @@ let activeRequest = null;
  * @param {string} role - 消息的角色，
  * "user"表示用户，"assistant"表示AI助手
  * @param {string} content - 消息的内容
+ * @param {Array<{file: string, section: string}>} sources - 知识库出处
  * @returns {HTMLElement} - 创建的消息元素
  */
-function addMessage(role, content) {
+function addMessage(role, content, sources) {
     const messageElement = document.createElement("p");
     const label = role === "user"
         ? "你"
@@ -40,7 +41,7 @@ function addMessage(role, content) {
     );
 
     // 设置消息元素的文本内容
-    messageElement.textContent = `${label}：${content}`;
+    messageElement.textContent = `${label}：${content}${formatSources(sources)}`;
 
     // 将消息元素添加到聊天消息容器中
     chatMessages.appendChild(messageElement);
@@ -49,6 +50,16 @@ function addMessage(role, content) {
     scrollToLatest();
 
     return messageElement;
+}
+
+function formatSources(sources) {
+    if (!sources?.length) return "";
+
+    const references = sources.map(({ file, section, page }) => {
+        const location = page ? `${section}（第 ${page} 页）` : section;
+        return `${file} → ${location}`;
+    });
+    return "\n\n参考资料：\n" + references.join("\n");
 }
 
 /**
@@ -62,7 +73,7 @@ function scrollToLatest() {
  * 初始化聊天窗口，加载历史消息
  */
 for (const item of conversationHistory) {
-    addMessage(item.role, item.content);
+    addMessage(item.role, item.content, item.sources);
 }
 
 function updateChatCredential() {
@@ -77,7 +88,7 @@ function updateChatCredential() {
         addMessage("assistant", "你好，请问有什么可以帮助你？");
     }
     for (const item of conversationHistory) {
-        addMessage(item.role, item.content);
+        addMessage(item.role, item.content, item.sources);
     }
 }
 
@@ -141,6 +152,7 @@ chatForm.addEventListener("submit", async (event) => {
 
 
     let assistantAnswer = "";
+    let sources = [];
     let reader;
     let requestReference = "";
 
@@ -158,7 +170,7 @@ chatForm.addEventListener("submit", async (event) => {
             body: JSON.stringify({
                 message: message,
                 // 只保留最近10条历史对话，避免请求体过大
-                history: conversationHistory.slice(-10),
+                history: conversationHistory.slice(-10).map(({ role, content }) => ({ role, content })),
             }),
         });
         controller.signal.throwIfAborted();
@@ -201,6 +213,7 @@ chatForm.addEventListener("submit", async (event) => {
                 hasError = true;
                 assistantMessageElement.textContent = "AI：" + assistantAnswer + "\n[" + event.message + "]" + requestReference;
             } else if (event.type === "done") {
+                sources = event.sources ?? [];
                 isComplete = true;
             } else {
                 throw new Error("未知的响应类型");
@@ -248,6 +261,9 @@ chatForm.addEventListener("submit", async (event) => {
             throw new Error("未收到回复完成事件");
         }
 
+        assistantMessageElement.textContent = "AI：" + assistantAnswer + formatSources(sources);
+        scrollToLatest();
+
         // 将用户消息和AI助手的回答添加到历史对话中
         conversationHistory.push(
             {
@@ -257,6 +273,7 @@ chatForm.addEventListener("submit", async (event) => {
             {
                 role: "assistant",
                 content: assistantAnswer,
+                ...(sources.length && { sources }),
             },
         );
 
